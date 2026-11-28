@@ -43,6 +43,8 @@ export interface TransactionProps {
   recurringId: string | null;
   invoicePeriodMonth: number | null;
   invoicePeriodYear: number | null;
+  createdBy: string | null;
+  createdByName?: string | null;
   createdAt: Date;
   updatedAt: Date | null;
 }
@@ -66,6 +68,8 @@ export class Transaction extends AggregateRoot<TransactionProps> {
       | 'installmentCount'
       | 'invoicePeriodMonth'
       | 'invoicePeriodYear'
+      | 'createdBy'
+      | 'createdByName'
     >,
     id?: string,
   ): Either<Error, Transaction> {
@@ -118,6 +122,8 @@ export class Transaction extends AggregateRoot<TransactionProps> {
       installmentCount: props.installmentCount ?? null,
       invoicePeriodMonth: props.invoicePeriodMonth ?? null,
       invoicePeriodYear: props.invoicePeriodYear ?? null,
+      createdBy: props.createdBy ?? null,
+      createdByName: props.createdByName ?? null,
     };
 
     return right(new Transaction(transactionProps, id));
@@ -201,6 +207,14 @@ export class Transaction extends AggregateRoot<TransactionProps> {
 
   get invoicePeriodYear(): number | null {
     return this.props.invoicePeriodYear;
+  }
+
+  get createdBy(): string | null {
+    return this.props.createdBy;
+  }
+
+  get createdByName(): string | null {
+    return this.props.createdByName ?? null;
   }
 
   /**

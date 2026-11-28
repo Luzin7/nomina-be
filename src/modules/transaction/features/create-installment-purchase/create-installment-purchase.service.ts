@@ -133,6 +133,7 @@ export class CreateInstallmentPurchaseService implements Service<
         type: request.type,
         status: this.resolveStatus(firstDate, timezone),
         recurringId: recurring.id,
+        createdBy: request.sub,
       },
       randomUUID(),
     );

@@ -16,6 +16,8 @@ export class TransactionPreviewPresenter {
       recurringId: transaction.recurringId,
       installmentNumber: transaction.installmentNumber,
       installmentCount: transaction.installmentCount,
+      createdBy: transaction.createdBy,
+      createdByName: transaction.createdByName,
     };
   }
 }

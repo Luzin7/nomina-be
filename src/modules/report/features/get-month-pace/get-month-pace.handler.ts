@@ -59,6 +59,22 @@ type ControlledSpendInput = {
 };
 
 const DEGRADED_CACHE_TTL_SECONDS = 60;
+const NORMAL_PACE_PRIOR_MONTHS = 3;
+
+const shiftMonth = (
+  year: number,
+  month: number,
+  deltaMonths: number,
+): { year: number; month: number } => {
+  const total = year * 12 + (month - 1) + deltaMonths;
+  return {
+    year: Math.floor(total / 12),
+    month: (((total % 12) + 12) % 12) + 1,
+  };
+};
+
+const monthStartRef = ({ year, month }: { year: number; month: number }) =>
+  `${year}-${String(month).padStart(2, '0')}-01`;
 
 type ComputedMonthPace = { pace: MonthPace; degraded: boolean };
 
@@ -110,7 +126,7 @@ export class GetMonthPaceService implements Service<Request, Error, MonthPace> {
       cache: this.cache,
       key: buildCacheKey({
         route: 'report:month-pace',
-        version: 'v6',
+        version: 'v7',
         workspaceId,
         generations: { ledger, category },
         parts: [
@@ -146,8 +162,20 @@ export class GetMonthPaceService implements Service<Request, Error, MonthPace> {
       start: this.dateProvider.add(window.start, -2, 'day', timezone),
       end: this.dateProvider.add(window.end, 2, 'day', timezone),
     };
+    const priorWindow: PaceWindow = {
+      workspaceId,
+      start: this.dateProvider.startOfMonth(
+        monthStartRef(shiftMonth(year, month, -NORMAL_PACE_PRIOR_MONTHS)),
+        timezone,
+      ),
+      end: this.dateProvider.endOfMonth(
+        monthStartRef(shiftMonth(year, month, -1)),
+        timezone,
+      ),
+      timezone,
+    };
 
-    const [plan, spentRows, rules] = await Promise.all([
+    const [plan, spentRows, priorMonthRows, rules] = await Promise.all([
       this.resolveMonthPlan.execute({
         workspaceId,
         month,
@@ -155,6 +183,7 @@ export class GetMonthPaceService implements Service<Request, Error, MonthPace> {
         today: this.dateProvider.format(now, 'YYYY-MM-DD', timezone),
       }),
       this.budgetRepository.findCompletedExpenseByLocalDay(window),
+      this.budgetRepository.findCompletedExpenseByLocalMonthDay(priorWindow),
       this.monthProjectionRepository.findActiveRecurringRules(
         workspaceId,
         recurringWindow,
@@ -180,6 +209,7 @@ export class GetMonthPaceService implements Service<Request, Error, MonthPace> {
         ...planFieldsOf(plan.value),
         fixedByDay: this.occurrencesByDay(rules, window),
         controlled,
+        priorMonthRows,
       }),
     });
   }

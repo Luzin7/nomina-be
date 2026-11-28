@@ -389,4 +389,15 @@ describe('CreateTransactionService', () => {
       expect(result.value).toBeInstanceOf(CreditCardTransferNotAllowedError);
     });
   });
+
+  it('sets createdBy from the authenticated user sub', async () => {
+    arrangeSuccessMocks();
+
+    const result = await service.execute(makeRequest({ sub: 'author-42' }));
+
+    expect(result.isRight()).toBe(true);
+    if (result.isRight()) {
+      expect(result.value.createdBy).toBe('author-42');
+    }
+  });
 });

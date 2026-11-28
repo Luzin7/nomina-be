@@ -18,6 +18,8 @@ export class TransactionPresenter {
       recurringId: transaction.recurringId,
       invoicePeriodMonth: transaction.invoicePeriodMonth,
       invoicePeriodYear: transaction.invoicePeriodYear,
+      createdBy: transaction.createdBy,
+      createdByName: transaction.createdByName,
       createdAt: transaction.createdAt,
       updatedAt: transaction.updatedAt,
     };

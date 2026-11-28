@@ -9,6 +9,7 @@ export class MonthPacePresenter {
       planTotalCents: pace.planTotalCents,
       planSource: pace.planSource,
       controlledPlanTotalCents: pace.controlledPlanTotalCents,
+      normalPace: pace.normalPace,
       days: pace.days.map(
         ({
           day,
@@ -16,12 +17,18 @@ export class MonthPacePresenter {
           planCents,
           controlledSpentCents,
           controlledPlanCents,
+          normalMinCents,
+          normalMaxCents,
+          normalMidCents,
         }) => ({
           day,
           spentCents,
           planCents,
           controlledSpentCents,
           controlledPlanCents,
+          normalMinCents,
+          normalMaxCents,
+          normalMidCents,
         }),
       ),
     };

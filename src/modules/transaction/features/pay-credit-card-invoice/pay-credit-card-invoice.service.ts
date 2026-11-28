@@ -132,6 +132,7 @@ export class PayCreditCardInvoiceService implements Service<
       status: TransactionStatus.COMPLETED,
       invoicePeriodMonth: Number(invoiceKey.slice(5, 7)),
       invoicePeriodYear: Number(invoiceKey.slice(0, 4)),
+      createdBy: props.sub,
     });
 
     if (transactionOrError.isLeft()) return left(transactionOrError.value);

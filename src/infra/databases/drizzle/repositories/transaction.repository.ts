@@ -84,13 +84,25 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
   }
 
   async findUniqueById(id: string): Promise<Transaction | null> {
-    const [transaction] = await this.drizzle.db
-      .select()
+    const [row] = await this.drizzle.db
+      .select({
+        transaction: schema.transactions,
+        createdByName: schema.users.name,
+      })
       .from(schema.transactions)
+      .leftJoin(
+        schema.users,
+        eq(schema.users.id, schema.transactions.createdBy),
+      )
       .where(eq(schema.transactions.id, id))
       .limit(1);
 
-    return transaction ? TransactionMapper.toDomain(transaction) : null;
+    if (!row) return null;
+
+    return TransactionMapper.toDomain({
+      ...row.transaction,
+      createdByName: row.createdByName ?? null,
+    });
   }
 
   async listTransactionsByWorkspaceId(
@@ -104,6 +116,7 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
           transaction: schema.transactions,
           installmentNumber: installmentNumberSql(schema.accounts.timezone),
           installmentCount: installmentCountSql(schema.accounts.timezone),
+          createdByName: schema.users.name,
         })
         .from(schema.transactions)
         .leftJoin(
@@ -113,6 +126,10 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         .leftJoin(
           schema.accounts,
           eq(schema.accounts.id, schema.recurringTransactions.accountId),
+        )
+        .leftJoin(
+          schema.users,
+          eq(schema.users.id, schema.transactions.createdBy),
         )
         .where(whereConditions)
         .limit(params.pageSize)
@@ -130,11 +147,12 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
 
     return {
       transactions: transactionsRaw.map(
-        ({ transaction, installmentNumber, installmentCount }) =>
+        ({ transaction, installmentNumber, installmentCount, createdByName }) =>
           TransactionMapper.toDomain({
             ...transaction,
             installmentNumber,
             installmentCount,
+            createdByName: createdByName ?? null,
           }),
       ),
       total: totalCount,

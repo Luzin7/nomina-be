@@ -101,6 +101,7 @@ describe('GetMonthPaceService', () => {
     budgetRepository = {
       resolveSnapshot: jest.fn().mockResolvedValue(makeSnapshot(876_000)),
       findCompletedExpenseByLocalDay: jest.fn().mockResolvedValue([]),
+      findCompletedExpenseByLocalMonthDay: jest.fn().mockResolvedValue([]),
       findCategoryMap: jest.fn().mockResolvedValue({}),
       findCompletedExpenseByCategoryDay: jest.fn().mockResolvedValue([]),
     } as unknown as jest.Mocked<BudgetRepository>;
@@ -368,7 +369,7 @@ describe('GetMonthPaceService', () => {
 
     expect([...cache.values.keys()]).toEqual([
       expect.stringMatching(
-        /^report:month-pace:v6:ws-1:g\d+:c\d+:2026-11:2026-11-15$/,
+        /^report:month-pace:v7:ws-1:g\d+:c\d+:2026-11:2026-11-15$/,
       ),
     ]);
   });
@@ -506,5 +507,48 @@ describe('GetMonthPaceService', () => {
     expect(pace.days.every((day) => day.controlledPlanCents === null)).toBe(
       true,
     );
+  });
+
+  it('queries the 3 strictly preceding calendar months in workspace timezone and builds normalPace', async () => {
+    budgetRepository.findCompletedExpenseByLocalDay.mockResolvedValue([
+      { day: 10, totalCents: 18_000 },
+    ]);
+    budgetRepository.findCompletedExpenseByLocalMonthDay.mockResolvedValue([
+      { month: '2026-08', day: 5, totalCents: 10_000 },
+      { month: '2026-09', day: 5, totalCents: 20_000 },
+      { month: '2026-10', day: 5, totalCents: 30_000 },
+    ]);
+
+    const pace = await run(11, 2026);
+
+    expect(
+      budgetRepository.findCompletedExpenseByLocalMonthDay,
+    ).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE_ID,
+      start: dateProvider.startOfMonth('2026-08-01', SAO_PAULO),
+      end: dateProvider.endOfMonth('2026-10-01', SAO_PAULO),
+      timezone: SAO_PAULO,
+    });
+    expect(pace.normalPace).toEqual({
+      basisMonths: 3,
+      normalMidTodayCents: 20_000,
+      deltaCents: -2_000,
+    });
+    expect(pace.days[14].normalMinCents).toBe(10_000);
+    expect(pace.days[14].normalMaxCents).toBe(30_000);
+    expect(pace.days[14].normalMidCents).toBe(20_000);
+  });
+
+  it('wraps across year boundaries when querying the 3 prior months for February', async () => {
+    await run(2, 2026);
+
+    expect(
+      budgetRepository.findCompletedExpenseByLocalMonthDay,
+    ).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE_ID,
+      start: dateProvider.startOfMonth('2025-11-01', SAO_PAULO),
+      end: dateProvider.endOfMonth('2026-01-01', SAO_PAULO),
+      timezone: SAO_PAULO,
+    });
   });
 });

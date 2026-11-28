@@ -1,6 +1,9 @@
 import { UserRole } from '@constants/enums';
 import { Workspace } from '@modules/workspace/entities/Workspace';
-import { WorkspaceRepository } from '@modules/workspace/repositories/contracts/WorkspaceRepository';
+import {
+  WorkspaceMemberSummary,
+  WorkspaceRepository,
+} from '@modules/workspace/repositories/contracts/WorkspaceRepository';
 import { Injectable } from '@nestjs/common';
 import { TokenPayloadSchema } from '@providers/auth/strategys/jwtStrategy';
 import { Service } from '@shared/core/contracts/Service';
@@ -14,6 +17,7 @@ type Response = {
     workspace: Workspace;
     role: UserRole;
     isDefault: boolean;
+    members: WorkspaceMemberSummary[];
   }>;
   total: number;
 };
