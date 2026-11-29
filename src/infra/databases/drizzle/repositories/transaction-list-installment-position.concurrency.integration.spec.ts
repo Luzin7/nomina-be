@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import {
   AccountType,
   RecurrenceFrequency,
@@ -89,6 +90,8 @@ describe('transaction list installment position against a real postgres', () => 
   let generationJob: GenerateRecurringTransactionsJobService;
   let accountRepository: AccountRepositoryImplementation;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -99,6 +102,7 @@ describe('transaction list installment position against a real postgres', () => 
     });
     db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     const drizzleService = {
       db,
@@ -179,7 +183,7 @@ describe('transaction list installment position against a real postgres', () => 
   async function purchaseInstallments(purchaseDate: string) {
     const seed = await seedWorkspace();
     const result = await purchaseService.execute({
-      sub: randomUUID(),
+      sub: authorId,
       workspaceId: seed.workspaceId,
       accountId: seed.accountId,
       categoryId: seed.categoryId,

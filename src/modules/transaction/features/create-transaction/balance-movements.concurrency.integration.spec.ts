@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import { BALANCE_BACKFILL_ACTOR } from '@constants/actors';
 import {
   BalanceMovementCause,
@@ -83,6 +84,8 @@ describe('balance movements written with the balance update', () => {
   let updateTransactionService: UpdateTransactionService;
   let payCreditCardInvoiceService: PayCreditCardInvoiceService;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -94,6 +97,7 @@ describe('balance movements written with the balance update', () => {
     });
     const db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     moduleRef = await Test.createTestingModule({
       providers: [
@@ -216,7 +220,7 @@ describe('balance movements written with the balance update', () => {
     accountId: string,
     categoryId: string,
     amount: bigint,
-    sub: string = randomUUID(),
+    sub: string = authorId,
   ): Promise<string> {
     const title = `Ledger expense ${randomUUID()}`;
     const result = await createTransactionService.execute({
@@ -241,7 +245,7 @@ describe('balance movements written with the balance update', () => {
     destinationAccountId: string,
     categoryId: string,
     amount: bigint,
-    sub: string = randomUUID(),
+    sub: string = authorId,
   ): Promise<string> {
     const title = `Ledger transfer ${randomUUID()}`;
     const result = await createTransactionService.execute({
@@ -290,7 +294,7 @@ describe('balance movements written with the balance update', () => {
 
     const result = await createTransactionService.execute({
       workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
       accountId,
       categoryId,
       title,
@@ -341,7 +345,7 @@ describe('balance movements written with the balance update', () => {
     const deleted = await deleteTransactionService.execute({
       transactionId,
       workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
     } as DeleteRequest);
     if (deleted.isLeft()) throw deleted.value;
 
@@ -372,7 +376,7 @@ describe('balance movements written with the balance update', () => {
       const updated = await setTransactionStatusService.execute({
         transactionId,
         workspaceId,
-        sub: randomUUID(),
+        sub: authorId,
         status,
       } as SetStatusRequest);
       if (updated.isLeft()) throw updated.value;
@@ -414,7 +418,7 @@ describe('balance movements written with the balance update', () => {
     const deleted = await deleteTransactionService.execute({
       transactionId: deletedTransactionId,
       workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
     } as DeleteRequest);
     if (deleted.isLeft()) throw deleted.value;
 
@@ -662,6 +666,9 @@ describe('balance movements written with the balance update', () => {
       async ({ cause, actorId, arrange }) => {
         const seed = await seedWorkspace();
 
+        if (actorId !== BALANCE_BACKFILL_ACTOR) {
+          await seedUser(drizzleService.db, actorId);
+        }
         const movements = await arrange(seed, actorId);
         const movement = movements.find((row) => row.cause === cause);
 

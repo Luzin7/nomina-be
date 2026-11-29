@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import {
   BalanceMovementCause,
   TransactionStatus,
@@ -131,6 +132,8 @@ describe('create installment purchase against a real database', () => {
   let purchaseService: CreateInstallmentPurchaseService;
   let generationJob: GenerateRecurringTransactionsJobService;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -142,6 +145,7 @@ describe('create installment purchase against a real database', () => {
     });
     const db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     moduleRef = await Test.createTestingModule({
       providers: [
@@ -257,7 +261,7 @@ describe('create installment purchase against a real database', () => {
     purchaseDate: string,
   ) {
     return {
-      sub: randomUUID(),
+      sub: authorId,
       workspaceId: seed.workspaceId,
       ...purchaseBody(seed, purchaseDate),
     };
@@ -358,7 +362,7 @@ describe('create installment purchase against a real database', () => {
 
   it('creates one plan when the same Idempotency-Key is sent twice', async () => {
     const seed = await seedWorkspace();
-    const user = { sub: randomUUID(), workspaceId: seed.workspaceId };
+    const user = { sub: authorId, workspaceId: seed.workspaceId };
     const guard = new IdempotencyGuard(
       new Reflector(),
       new InMemoryCache() as unknown as RedisService,

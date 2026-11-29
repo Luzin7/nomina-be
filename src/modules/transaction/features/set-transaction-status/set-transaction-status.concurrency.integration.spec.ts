@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import {
   BalanceMovementCause,
   TransactionStatus,
@@ -74,6 +75,8 @@ describe('transaction status changes against a real postgres', () => {
   let setTransactionStatusService: SetTransactionStatusService;
   let dateProvider: DateProvider;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -85,6 +88,7 @@ describe('transaction status changes against a real postgres', () => {
     });
     const db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     moduleRef = await Test.createTestingModule({
       providers: [
@@ -183,7 +187,7 @@ describe('transaction status changes against a real postgres', () => {
     const title = `Seeded expense ${randomUUID()}`;
     const created = await createTransactionService.execute({
       workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
       accountId,
       categoryId,
       title,
@@ -264,7 +268,7 @@ describe('transaction status changes against a real postgres', () => {
       Array.from({ length: CONCURRENCY }, () =>
         createTransactionService.execute({
           workspaceId,
-          sub: randomUUID(),
+          sub: authorId,
           accountId,
           categoryId,
           title: 'Concurrent expense',

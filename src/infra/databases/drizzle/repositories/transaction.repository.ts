@@ -137,6 +137,7 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         .orderBy(
           desc(schema.transactions.date),
           desc(schema.transactions.createdAt),
+          desc(schema.transactions.id),
         ),
 
       this.drizzle.db

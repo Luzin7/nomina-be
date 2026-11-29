@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import {
   BalanceMovementCause,
   TransactionStatus,
@@ -68,6 +69,8 @@ describe('auto pay card invoices against a real postgres', () => {
     incrementCounter: jest.fn(),
   };
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -79,6 +82,7 @@ describe('auto pay card invoices against a real postgres', () => {
     });
     const drizzleDb = drizzle(queryClient, { schema });
     await migrate(drizzleDb, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(drizzleDb);
 
     dateProvider = new DayJsDateProvider();
 
@@ -265,7 +269,9 @@ describe('auto pay card invoices against a real postgres', () => {
       second.skipped['already-paid'] + second.skipped['already-settled'],
     ).toBe(1);
     expect(await claimsOf(cardId)).toHaveLength(1);
-    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect((await paymentsOf(cardId)).map((row) => row.createdBy)).toEqual([
+      null,
+    ]);
     expect(await invoicePaidMovementsOf(workspaceId)).toHaveLength(2);
     expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - AMOUNT);
     expect(await balanceOf(cardId)).toBe(0);
@@ -324,7 +330,7 @@ describe('auto pay card invoices against a real postgres', () => {
     const { workspaceId, cardId, sourceId } = await seedAutopayCard();
     const manual = await payInvoice.execute({
       workspaceId,
-      sub: 'user-1',
+      sub: authorId,
       creditCardAccountId: cardId,
       sourceAccountId: sourceId,
       amount: AMOUNT,
@@ -338,7 +344,9 @@ describe('auto pay card invoices against a real postgres', () => {
 
     expect(summary.settledCount).toBe(0);
     expect(summary.skipped['already-paid']).toBe(1);
-    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect((await paymentsOf(cardId)).map((row) => row.createdBy)).toEqual([
+      authorId,
+    ]);
     expect(await claimsOf(cardId)).toHaveLength(0);
   });
 

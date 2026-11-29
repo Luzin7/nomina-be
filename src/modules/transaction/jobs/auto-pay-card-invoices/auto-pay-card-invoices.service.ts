@@ -401,6 +401,7 @@ export class AutoPayCardInvoicesJobService {
     amount: bigint,
   ): Promise<Transaction> {
     const paid = await this.payInvoice.execute({
+      automated: true,
       workspaceId: card.workspaceId,
       sub: SYSTEM_ACTOR_ID,
       creditCardAccountId: card.cardAccountId,
