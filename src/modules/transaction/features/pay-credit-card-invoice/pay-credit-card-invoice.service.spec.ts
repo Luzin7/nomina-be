@@ -8,6 +8,7 @@ import {
   InvalidAccountError,
 } from '@modules/account/errors';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
+import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import {
   makeCheckingAccount,
   makeCreditCard,
@@ -109,6 +110,7 @@ describe('PayCreditCardInvoiceService', () => {
       dateProvider,
       workspaceTimezone,
       cacheProvider,
+      {} as CardInvoiceRepository,
     );
   });
 

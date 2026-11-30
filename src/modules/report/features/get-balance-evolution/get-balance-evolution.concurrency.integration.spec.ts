@@ -6,6 +6,7 @@ import { RedisService } from '@infra/cache/redis/RedisService';
 import { DRIZZLE_TOKEN } from '@infra/databases/drizzle/drizzle.provider';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { AccountRepositoryImplementation } from '@infra/databases/drizzle/repositories/account.repository';
+import { CardInvoiceRepositoryImplementation } from '@infra/databases/drizzle/repositories/card-invoice.repository';
 import { CategoryRepositoryImplementation } from '@infra/databases/drizzle/repositories/category.repository';
 import { MonthProjectionRepositoryImplementation } from '@infra/databases/drizzle/repositories/month-projection.repository';
 import { ReportRepositoryImplementation } from '@infra/databases/drizzle/repositories/report.repository';
@@ -14,6 +15,7 @@ import { WorkspaceRepositoryImplementation } from '@infra/databases/drizzle/repo
 import * as schema from '@infra/databases/drizzle/schema';
 import { InvestmentAccount } from '@modules/account/entities/InvestmentAccount';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
+import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import {
   makeCheckingAccount,
   makeCreditCard,
@@ -123,6 +125,10 @@ describe('balance evolution net worth series', () => {
         {
           provide: AccountRepository,
           useClass: AccountRepositoryImplementation,
+        },
+        {
+          provide: CardInvoiceRepository,
+          useClass: CardInvoiceRepositoryImplementation,
         },
         {
           provide: CategoryRepository,

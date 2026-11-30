@@ -279,6 +279,14 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       await this.drizzle.db.transaction(async (tx) => {
         const accounts = await this.lockAccountsForWrite(tx, transaction);
 
+        const validate = context.validate;
+        if (validate) {
+          const validation = await this.drizzle.runWithin(tx, () =>
+            validate(accounts),
+          );
+          if (validation.isLeft()) throw validation.value;
+        }
+
         await this.persistWithBalanceUpdate(
           tx,
           accounts,

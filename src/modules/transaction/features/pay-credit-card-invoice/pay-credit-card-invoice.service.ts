@@ -6,10 +6,14 @@ import {
   AccountNotFoundError,
   CreditCardCycleNotConfiguredError,
   InvalidAccountError,
+  PaymentExceedsInvoiceBalanceError,
 } from '@modules/account/errors';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
+import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import { allocateInvoice } from '@modules/account/valueObjects/InvoiceAllocation';
 import { InvoiceCalendar } from '@modules/account/valueObjects/InvoiceCalendar';
+import { cardInvoiceWindowOf } from '@modules/account/valueObjects/CardInvoiceWindow';
+import { buildInvoiceStatementFromTotals } from '@modules/account/valueObjects/InvoiceStatement';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 import { Transaction } from '@modules/transaction/entities/Transaction';
 import {
@@ -41,6 +45,7 @@ export class PayCreditCardInvoiceService implements Service<
     private readonly dateProvider: DateProvider,
     private readonly workspaceTimezone: GetWorkspaceTimezoneService,
     private readonly cacheProvider: CacheProvider,
+    private readonly cardInvoiceRepository: CardInvoiceRepository,
   ) {}
 
   private async validateSourceAccount({
@@ -137,11 +142,32 @@ export class PayCreditCardInvoiceService implements Service<
 
     if (transactionOrError.isLeft()) return left(transactionOrError.value);
     const transaction = transactionOrError.value;
+    const explicitTarget = this.explicitInvoiceKey(props);
+    const workspaceTimeZone = explicitTarget
+      ? await this.workspaceTimezone.execute(props.workspaceId)
+      : null;
+    const localToday = workspaceTimeZone
+      ? this.dateProvider.format(now, 'YYYY-MM-DD', workspaceTimeZone)
+      : null;
 
     const persisted = await this.transactionRepository.createWithBalanceUpdate(
       transaction,
       (lockedAccounts) => this.applyPaymentEffects(lockedAccounts, transaction),
-      { cause: BalanceMovementCause.INVOICE_PAID, actorId: props.sub },
+      {
+        cause: BalanceMovementCause.INVOICE_PAID,
+        actorId: props.sub,
+        ...(explicitTarget && localToday
+          ? {
+              validate: (accounts: Map<string, AnyAccount>) =>
+                this.validateInvoiceAmount(
+                  accounts,
+                  transaction,
+                  explicitTarget,
+                  localToday,
+                ),
+            }
+          : {}),
+      },
     );
     if (persisted.isLeft()) return left(persisted.value);
 
@@ -153,6 +179,36 @@ export class PayCreditCardInvoiceService implements Service<
     );
 
     return right(transaction);
+  }
+
+  private async validateInvoiceAmount(
+    accounts: Map<string, AnyAccount>,
+    transaction: Transaction,
+    invoiceKey: string,
+    today: string,
+  ): Promise<Either<Error, void>> {
+    const card =
+      transaction.destinationAccountId &&
+      accounts.get(transaction.destinationAccountId);
+    if (!(card instanceof CreditCard)) return left(new AccountNotFoundError());
+    if (card.dueDay === null)
+      return left(new CreditCardCycleNotConfiguredError());
+
+    const calendar = new InvoiceCalendar({
+      dueDay: card.dueDay,
+      closingDaysBeforeDue: card.closingDaysBeforeDue,
+    });
+    const window = cardInvoiceWindowOf(card, calendar, invoiceKey, today);
+    const [totals] = await this.cardInvoiceRepository.findTotals(
+      transaction.workspaceId,
+      [window],
+    );
+    if (
+      transaction.amount > buildInvoiceStatementFromTotals(totals).remaining
+    ) {
+      return left(new PaymentExceedsInvoiceBalanceError());
+    }
+    return right(undefined);
   }
 
   private async touchedMonths(
