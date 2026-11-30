@@ -56,6 +56,7 @@ import { TransactionMapper } from '../mappers/transaction.mapper';
 import { instantOf, localDayIn } from '@infra/databases/drizzle/sql-helpers';
 import * as schema from '../schema';
 import { ensureEntityId } from './ensure-entity-id';
+import { InvoicePaymentAlreadyProcessedError } from '@modules/transaction/errors/InvoicePaymentAlreadyProcessedError';
 import {
   installmentCountSql,
   installmentNumberSql,
@@ -278,6 +279,18 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
     try {
       await this.drizzle.db.transaction(async (tx) => {
         const accounts = await this.lockAccountsForWrite(tx, transaction);
+
+        if (context.invoicePaymentKeyHash) {
+          const [key] = await tx
+            .insert(schema.invoicePaymentKeys)
+            .values({
+              keyHash: context.invoicePaymentKeyHash,
+              workspaceId: transaction.workspaceId,
+            })
+            .onConflictDoNothing()
+            .returning({ keyHash: schema.invoicePaymentKeys.keyHash });
+          if (!key) throw new InvoicePaymentAlreadyProcessedError();
+        }
 
         const validate = context.validate;
         if (validate) {

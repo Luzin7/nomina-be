@@ -5,6 +5,7 @@ import {
   Body,
   Controller,
   HttpCode,
+  Headers,
   Param,
   Post,
   UseGuards,
@@ -35,11 +36,13 @@ export class PayCreditCardInvoiceController {
   async handle(
     @CurrentLoggedUser() { workspaceId, sub }: TokenPayloadSchema,
     @Param('id') creditCardAccountId: string,
+    @Headers('idempotency-key') idempotencyKey: string,
     @Body(PayCreditCardInvoicePipe) body: PayCreditCardInvoiceRequest,
   ) {
     const data = await this.service.execute({
       ...body,
       creditCardAccountId,
+      idempotencyKey,
       workspaceId,
       sub,
     });
