@@ -15,6 +15,7 @@ import { DeleteTransactionService } from '@modules/transaction/features/delete-t
 import { SetTransactionStatusService } from '@modules/transaction/features/set-transaction-status/set-transaction-status.service';
 import { UpdateTransactionService } from '@modules/transaction/features/update-transaction/update-transaction.service';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
+import { InvoiceCalendar } from '@modules/account/valueObjects/InvoiceCalendar';
 import { AdjustAccountBalanceService } from '@modules/account/features/adjust-account-balance/adjust-account-balance.service';
 import { SetAutopayService } from '@modules/account/features/set-autopay/set-autopay.service';
 import { SaveBudgetConfigService } from '@modules/budget/features/save-config/save-config.handler';
@@ -338,6 +339,13 @@ defineFreshnessSuite({
       name: 'pay-credit-card-invoice',
       changes: ['list-accounts'],
       run: async (context) => {
+        const [year, month] = new InvoiceCalendar({
+          dueDay: 15,
+          closingDaysBeforeDue: 5,
+        })
+          .invoiceKeyFor(context.seed.today)
+          .split('-')
+          .map(Number);
         unwrap(
           await context.app.get(CreateTransactionService).execute({
             ...expenseRequest(context, AMOUNT),
@@ -350,6 +358,8 @@ defineFreshnessSuite({
             creditCardAccountId: context.seed.cardId,
             sourceAccountId: context.seed.accountId,
             amount: Number(AMOUNT),
+            month,
+            year,
           } as never),
         );
       },

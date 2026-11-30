@@ -12,8 +12,8 @@ const payCreditCardInvoiceSchema = z.object({
   // sistema `Cartão de Crédito` pelo nome. Um UUID fixo aqui só funcionaria no
   // banco onde ele por acaso existisse — o seed gera os IDs.
   categoryId: z.string().uuid('ID da categoria inválido').optional(),
-  month: z.coerce.number().int().min(1).max(12).optional(),
-  year: z.coerce.number().int().min(2020).max(2100).optional(),
+  month: z.coerce.number().int().min(1).max(12),
+  year: z.coerce.number().int().min(2020).max(2100),
 });
 
 export type PayCreditCardInvoiceRequest = z.infer<

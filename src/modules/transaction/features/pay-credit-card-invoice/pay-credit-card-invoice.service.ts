@@ -10,7 +10,6 @@ import {
 } from '@modules/account/errors';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
 import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
-import { allocateInvoice } from '@modules/account/valueObjects/InvoiceAllocation';
 import { InvoiceCalendar } from '@modules/account/valueObjects/InvoiceCalendar';
 import { cardInvoiceWindowOf } from '@modules/account/valueObjects/CardInvoiceWindow';
 import { buildInvoiceStatementFromTotals } from '@modules/account/valueObjects/InvoiceStatement';
@@ -109,18 +108,7 @@ export class PayCreditCardInvoiceService implements Service<
       creditCardAccount.timezone,
     );
 
-    const invoiceKey = allocateInvoice({
-      calendar: new InvoiceCalendar({
-        closingDaysBeforeDue: creditCardAccount.closingDaysBeforeDue,
-        dueDay,
-      }),
-      paymentDate: this.dateProvider.format(
-        now,
-        'YYYY-MM-DD',
-        creditCardAccount.timezone,
-      ),
-      explicitTarget: this.explicitInvoiceKey(props),
-    });
+    const invoiceKey = `${props.year}-${String(props.month).padStart(2, '0')}`;
 
     const transactionOrError = Transaction.create({
       workspaceId: props.workspaceId,
@@ -142,13 +130,14 @@ export class PayCreditCardInvoiceService implements Service<
 
     if (transactionOrError.isLeft()) return left(transactionOrError.value);
     const transaction = transactionOrError.value;
-    const explicitTarget = this.explicitInvoiceKey(props);
-    const workspaceTimeZone = explicitTarget
-      ? await this.workspaceTimezone.execute(props.workspaceId)
-      : null;
-    const localToday = workspaceTimeZone
-      ? this.dateProvider.format(now, 'YYYY-MM-DD', workspaceTimeZone)
-      : null;
+    const workspaceTimeZone = await this.workspaceTimezone.execute(
+      props.workspaceId,
+    );
+    const localToday = this.dateProvider.format(
+      now,
+      'YYYY-MM-DD',
+      workspaceTimeZone,
+    );
 
     const persisted = await this.transactionRepository.createWithBalanceUpdate(
       transaction,
@@ -156,17 +145,13 @@ export class PayCreditCardInvoiceService implements Service<
       {
         cause: BalanceMovementCause.INVOICE_PAID,
         actorId: props.sub,
-        ...(explicitTarget && localToday
-          ? {
-              validate: (accounts: Map<string, AnyAccount>) =>
-                this.validateInvoiceAmount(
-                  accounts,
-                  transaction,
-                  explicitTarget,
-                  localToday,
-                ),
-            }
-          : {}),
+        validate: (accounts) =>
+          this.validateInvoiceAmount(
+            accounts,
+            transaction,
+            invoiceKey,
+            localToday,
+          ),
       },
     );
     if (persisted.isLeft()) return left(persisted.value);
@@ -269,10 +254,5 @@ export class PayCreditCardInvoiceService implements Service<
         ],
       ]),
     );
-  }
-
-  private explicitInvoiceKey(props: Request): string | undefined {
-    if (!props.month || !props.year) return undefined;
-    return `${props.year}-${String(props.month).padStart(2, '0')}`;
   }
 }

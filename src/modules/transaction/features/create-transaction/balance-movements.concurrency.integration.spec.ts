@@ -587,7 +587,7 @@ describe('balance movements written with the balance update', () => {
         label: 'INVOICE_PAID',
         cause: BalanceMovementCause.INVOICE_PAID,
         actorId: randomUUID(),
-        arrange: async ({ workspaceId, accountId }, actorId) => {
+        arrange: async ({ workspaceId, accountId, categoryId }, actorId) => {
           const creditCardAccountId = randomUUID();
           await accountRepository.createWithOpeningMovement(
             makeCreditCard({
@@ -599,12 +599,21 @@ describe('balance movements written with the balance update', () => {
             BALANCE_BACKFILL_ACTOR,
           );
 
+          await createExpense(
+            workspaceId,
+            creditCardAccountId,
+            categoryId,
+            AMOUNT,
+          );
+
           const payment = await payCreditCardInvoiceService.execute({
             workspaceId,
             sub: actorId,
             creditCardAccountId,
             sourceAccountId: accountId,
             amount: Number(AMOUNT),
+            month: 2,
+            year: 2024,
           } as PayInvoiceRequest);
           if (payment.isLeft()) throw payment.value;
 

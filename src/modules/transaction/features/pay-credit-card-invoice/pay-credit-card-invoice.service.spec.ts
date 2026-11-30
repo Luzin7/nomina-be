@@ -35,6 +35,8 @@ function makeRequest(
     creditCardAccountId: 'acc-cc',
     sourceAccountId: 'acc-src',
     amount: 1000,
+    month: 7,
+    year: 2024,
     workspaceId: 'ws-1',
     sub: 'user-1',
     name: 'User',
@@ -238,7 +240,11 @@ describe('PayCreditCardInvoiceService', () => {
     expect(transactionRepository.createWithBalanceUpdate).toHaveBeenCalledWith(
       expect.anything(),
       expect.any(Function),
-      { cause: BalanceMovementCause.INVOICE_PAID, actorId: 'user-1' },
+      {
+        cause: BalanceMovementCause.INVOICE_PAID,
+        actorId: 'user-1',
+        validate: expect.any(Function),
+      },
     );
     expect(cacheProvider.incrementCounter).toHaveBeenCalledWith(
       'cache-gen:report:ws-1',
@@ -293,56 +299,6 @@ describe('PayCreditCardInvoiceService', () => {
 
     expect(result.isLeft()).toBe(true);
     expect(cacheProvider.delByPattern).not.toHaveBeenCalled();
-  });
-
-  it('should date the payment as today when month/year are not provided', async () => {
-    const today = new Date('2024-08-05');
-    dateProvider.now.mockReturnValue(today);
-    dateProvider.startOfDay.mockReturnValue(today);
-    accountRepository.findById
-      .mockResolvedValueOnce(
-        makeCreditCard({ id: 'acc-cc', timezone: 'UTC', balance: 100000n }),
-      )
-      .mockResolvedValueOnce(makeCheckingAccount({ id: 'acc-src' }));
-    transactionRepository.createWithBalanceUpdate.mockResolvedValue(
-      right(undefined),
-    );
-
-    const result = await service.execute(makeRequest());
-    expect(result.isRight()).toBe(true);
-    if (result.isRight()) {
-      expect(result.value.date).toEqual(today);
-      expect(result.value.invoicePeriodMonth).toBe(7);
-      expect(result.value.invoicePeriodYear).toBe(2024);
-    }
-  });
-
-  it('should anchor the default invoice on the most recently closed one', async () => {
-    const today = new Date('2026-09-02T12:00:00Z');
-    dateProvider.now.mockReturnValue(today);
-    dateProvider.startOfDay.mockReturnValue(today);
-    dateProvider.format.mockReturnValue('2026-09-02');
-    accountRepository.findById
-      .mockResolvedValueOnce(
-        makeCreditCard({
-          id: 'acc-cc',
-          timezone: 'UTC',
-          balance: 100000n,
-          dueDay: 7,
-          closingDaysBeforeDue: 7,
-        }),
-      )
-      .mockResolvedValueOnce(makeCheckingAccount({ id: 'acc-src' }));
-    transactionRepository.createWithBalanceUpdate.mockResolvedValue(
-      right(undefined),
-    );
-
-    const result = await service.execute(makeRequest());
-    expect(result.isRight()).toBe(true);
-    if (result.isRight()) {
-      expect(result.value.invoicePeriodMonth).toBe(9);
-      expect(result.value.invoicePeriodYear).toBe(2026);
-    }
   });
 
   it('should set invoicePeriod when month/year are provided and use today as the transaction date', async () => {

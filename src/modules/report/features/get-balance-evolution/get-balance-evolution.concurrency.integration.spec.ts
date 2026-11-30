@@ -306,6 +306,8 @@ describe('balance evolution net worth series', () => {
       sourceAccountId: checkingId,
       categoryId: seeded.categoryId,
       amount: 40_000,
+      month: 11,
+      year: 2026,
     } as PayInvoiceRequest);
     if (payment.isLeft()) throw payment.value;
   }
