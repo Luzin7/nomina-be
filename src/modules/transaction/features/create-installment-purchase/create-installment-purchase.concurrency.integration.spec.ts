@@ -368,6 +368,28 @@ describe('create installment purchase against a real database', () => {
     expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE - 1000n);
   });
 
+  it('uses the workspace day and the account timezone when the dates differ', async () => {
+    const seed = await seedWorkspace(SAO_PAULO_TIMEZONE);
+    dateProvider.fixedNow = PINNED_NOW;
+    const result = await recurringService.executeDetailed({
+      ...seed,
+      sub: authorId,
+      idempotencyKey: 'timezone-key',
+      title: 'Conta fixa',
+      amount: 1000n,
+      type: TransactionType.EXPENSE,
+      frequency: RecurrenceFrequency.MONTHLY,
+      interval: 1,
+      startDate: '2026-11-24',
+      firstOccurrenceDate: '2026-10-24',
+    });
+    expect(result.isRight()).toBe(true);
+    const transactions = await transactionsOf(seed.workspaceId);
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0].status).toBe(TransactionStatus.PENDING);
+    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE);
+  });
+
   it('completes the first installment today and moves the balance once', async () => {
     dateProvider.fixedNow = PINNED_NOW;
     const seed = await seedWorkspace();

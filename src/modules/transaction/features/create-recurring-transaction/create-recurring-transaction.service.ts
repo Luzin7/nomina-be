@@ -94,24 +94,24 @@ export class CreateRecurringTransactionService implements Service<
 
     const accountTz = account.timezone;
     const start = this.dateProvider.startOfDay(startDate, accountTz);
-    const today = this.dateProvider.startOfDay(
-      this.dateProvider.now(),
-      accountTz,
-    );
+    const now = this.dateProvider.now();
+    const today = this.dateProvider.startOfDay(now, accountTz);
 
     if (start <= today) {
       return left(new StartDateCannotBeTodayOrPastError());
     }
 
+    const workspaceTz = request.firstOccurrenceDate
+      ? await this.workspaceTimezone.execute(workspaceId)
+      : null;
     if (
       request.firstOccurrenceDate &&
+      workspaceTz &&
       (request.amount === undefined ||
-        this.dateProvider
-          .startOfDay(request.firstOccurrenceDate, accountTz)
-          .getTime() !== today.getTime())
-    ) {
+        request.firstOccurrenceDate !==
+          this.dateProvider.format(now, 'YYYY-MM-DD', workspaceTz))
+    )
       return left(new FirstOccurrenceMustBeTodayError());
-    }
 
     const { amount, end, installmentCount } = this.resolveAmountAndEndDate(
       request,
@@ -145,12 +145,18 @@ export class CreateRecurringTransactionService implements Service<
     }
 
     const recurring = recurringOrError.value;
-    const firstResult = await this.persistRecurring(request, recurring, today);
+    const firstResult = await this.persistRecurring(
+      request,
+      recurring,
+      today,
+      accountTz,
+    );
     if (firstResult.isLeft()) return left(firstResult.value);
     const firstTransaction = firstResult.value;
 
     if (firstTransaction) {
-      const timezone = await this.workspaceTimezone.execute(workspaceId);
+      const timezone =
+        workspaceTz ?? (await this.workspaceTimezone.execute(workspaceId));
       await invalidateMonthReads(
         this.redisService,
         workspaceId,
@@ -173,11 +179,16 @@ export class CreateRecurringTransactionService implements Service<
     request: Request,
     recurring: RecurringTransaction,
     today: Date,
+    timezone: string,
   ): Promise<Either<Error, Transaction | null>> {
     if (!request.firstOccurrenceDate) {
       await this.recurringRepository.create(recurring);
       return right(null);
     }
+    const firstDate = this.dateProvider.startOfDay(
+      request.firstOccurrenceDate,
+      timezone,
+    );
     const first = Transaction.create(
       {
         workspaceId: request.workspaceId,
@@ -187,9 +198,12 @@ export class CreateRecurringTransactionService implements Service<
         title: request.title,
         description: request.description ?? null,
         amount: recurring.amount,
-        date: today,
+        date: firstDate,
         type: request.type,
-        status: TransactionStatus.COMPLETED,
+        status:
+          firstDate > today
+            ? TransactionStatus.PENDING
+            : TransactionStatus.COMPLETED,
         recurringId: recurring.id,
         createdBy: request.sub,
       },

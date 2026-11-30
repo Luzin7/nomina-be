@@ -138,7 +138,7 @@ describe('CreateRecurringTransactionService', () => {
           result.setUTCFullYear(result.getUTCFullYear() + amount);
         return result;
       }),
-      format: jest.fn(),
+      format: jest.fn((date) => new Date(date).toISOString().slice(0, 10)),
       toTimezone: jest.fn(),
       addDaysInCurrentDate: jest.fn(),
       parse: jest.fn(),
