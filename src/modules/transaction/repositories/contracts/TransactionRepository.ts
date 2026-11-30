@@ -8,6 +8,7 @@ import { Transaction } from '../../entities/Transaction';
 export type BalanceMovementContext = {
   cause?: BalanceMovementCause;
   actorId: string;
+  invoicePaymentKeyHash?: string;
   validate?: (
     accounts: Map<string, AnyAccount>,
   ) => Promise<Either<Error, void>>;

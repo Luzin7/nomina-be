@@ -18,6 +18,7 @@ import { AccountRepository } from '@modules/account/repositories/contracts/Accou
 import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 import { PayCreditCardInvoiceService } from '@modules/transaction/features/pay-credit-card-invoice/pay-credit-card-invoice.service';
+import { InvoicePaymentAlreadyProcessedError } from '@modules/transaction/errors/InvoicePaymentAlreadyProcessedError';
 import { CardInvoiceSettlementRepository } from '@modules/transaction/repositories/contracts/CardInvoiceSettlementRepository';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
 import { WorkspaceRepository } from '@modules/workspace/repositories/contracts/WorkspaceRepository';
@@ -407,6 +408,102 @@ describe('auto pay card invoices against a real postgres', () => {
     expect(second.isRight()).toBe(true);
     expect(await paymentsOf(cardId)).toHaveLength(2);
     expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - AMOUNT);
+  });
+
+  it('does not apply the same payment key twice after the lock expires', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      amount: 10_000,
+      idempotencyKey: 'payment-1',
+      categoryId: undefined,
+    };
+
+    const first = await payInvoice.execute(request);
+    const second = await payInvoice.execute(request);
+
+    expect(first.isRight()).toBe(true);
+    expect(second.isLeft()).toBe(true);
+    expect(second.value).toBeInstanceOf(InvoicePaymentAlreadyProcessedError);
+    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - 10_000);
+  });
+
+  it('records one payment when the same key is sent concurrently', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      amount: 10_000,
+      idempotencyKey: 'concurrent-payment',
+      categoryId: undefined,
+    };
+
+    const results = await Promise.all([
+      payInvoice.execute(request),
+      payInvoice.execute(request),
+    ]);
+
+    expect(results.filter((result) => result.isRight())).toHaveLength(1);
+    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - 10_000);
+  });
+
+  it('permits retrying a key after a failed payment', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      amount: AMOUNT + 1,
+      idempotencyKey: 'retry-payment',
+      categoryId: undefined,
+    };
+
+    const failed = await payInvoice.execute(request);
+    const retry = await payInvoice.execute({ ...request, amount: 10_000 });
+
+    expect(failed.isLeft()).toBe(true);
+    expect(retry.isRight()).toBe(true);
+    expect(await paymentsOf(cardId)).toHaveLength(1);
+  });
+
+  it('retains the payment key after the payment is deleted', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      amount: 10_000,
+      idempotencyKey: 'deleted-payment',
+      categoryId: undefined,
+    };
+    const first = await payInvoice.execute(request);
+    const [payment] = await paymentsOf(cardId);
+    await db
+      .delete(schema.transactions)
+      .where(eq(schema.transactions.id, payment.id));
+
+    const replay = await payInvoice.execute(request);
+
+    expect(first.isRight()).toBe(true);
+    expect(replay.isLeft()).toBe(true);
+    expect(await paymentsOf(cardId)).toHaveLength(0);
   });
 
   it('should cascade the claim away when the payment is deleted and settle again', async () => {

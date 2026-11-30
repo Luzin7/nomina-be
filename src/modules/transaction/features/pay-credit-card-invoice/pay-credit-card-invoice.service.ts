@@ -28,9 +28,14 @@ import { invalidateMonthReads } from '@shared/cache/report-cache';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { Either, left, right } from '@shared/core/errors/Either';
 import { PayCreditCardInvoiceRequest } from './pay-credit-card-invoice.dto';
+import { createHash } from 'node:crypto';
 
 type Request = PayCreditCardInvoiceRequest &
-  TokenPayloadBase & { creditCardAccountId: string; automated?: true };
+  TokenPayloadBase & {
+    creditCardAccountId: string;
+    automated?: true;
+    idempotencyKey?: string;
+  };
 
 @Injectable()
 export class PayCreditCardInvoiceService implements Service<
@@ -145,6 +150,20 @@ export class PayCreditCardInvoiceService implements Service<
       {
         cause: BalanceMovementCause.INVOICE_PAID,
         actorId: props.sub,
+        ...(props.idempotencyKey
+          ? {
+              invoicePaymentKeyHash: createHash('sha256')
+                .update(
+                  JSON.stringify([
+                    'invoice-payment',
+                    props.workspaceId,
+                    props.sub,
+                    props.idempotencyKey,
+                  ]),
+                )
+                .digest('hex'),
+            }
+          : {}),
         validate: (accounts) =>
           this.validateInvoiceAmount(
             accounts,
