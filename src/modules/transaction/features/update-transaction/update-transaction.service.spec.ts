@@ -178,4 +178,19 @@ describe('UpdateTransactionService', () => {
     expect(result.isLeft()).toBe(true);
     expect(detectionDispatcher.notify).not.toHaveBeenCalled();
   });
+
+  it('preserves existing createdBy when updated by another user', async () => {
+    const previous = makeTransaction({ createdBy: 'original-author' });
+    transactionRepository.findUniqueById.mockResolvedValue(previous);
+    transactionRepository.updateWithBalanceEffect.mockImplementation(
+      async (_id, mutate) => right(mutate(previous).value as Transaction),
+    );
+
+    const result = await service.execute(makeRequest({ sub: 'editor-user' }));
+
+    expect(result.isRight()).toBe(true);
+    if (result.isRight()) {
+      expect(result.value.createdBy).toBe('original-author');
+    }
+  });
 });

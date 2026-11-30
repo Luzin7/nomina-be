@@ -27,7 +27,7 @@ import { Either, left, right } from '@shared/core/errors/Either';
 import { PayCreditCardInvoiceRequest } from './pay-credit-card-invoice.dto';
 
 type Request = PayCreditCardInvoiceRequest &
-  TokenPayloadBase & { creditCardAccountId: string };
+  TokenPayloadBase & { creditCardAccountId: string; automated?: true };
 
 @Injectable()
 export class PayCreditCardInvoiceService implements Service<
@@ -132,6 +132,7 @@ export class PayCreditCardInvoiceService implements Service<
       status: TransactionStatus.COMPLETED,
       invoicePeriodMonth: Number(invoiceKey.slice(5, 7)),
       invoicePeriodYear: Number(invoiceKey.slice(0, 4)),
+      createdBy: props.automated ? null : props.sub,
     });
 
     if (transactionOrError.isLeft()) return left(transactionOrError.value);

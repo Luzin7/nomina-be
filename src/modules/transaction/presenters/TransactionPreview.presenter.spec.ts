@@ -65,4 +65,23 @@ describe('TransactionPreviewPresenter', () => {
 
     expect(result.recurringId).toBe('rec-1');
   });
+
+  it('should include createdBy and createdByName when present', () => {
+    const transaction = makeTransaction({
+      createdBy: 'user-1',
+      createdByName: 'João Lima',
+    });
+
+    const result = TransactionPreviewPresenter.toHTTP(transaction);
+
+    expect(result.createdBy).toBe('user-1');
+    expect(result.createdByName).toBe('João Lima');
+  });
+
+  it('should return null createdBy and createdByName by default', () => {
+    const result = TransactionPreviewPresenter.toHTTP(makeTransaction());
+
+    expect(result.createdBy).toBeNull();
+    expect(result.createdByName).toBeNull();
+  });
 });

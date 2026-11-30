@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import { BALANCE_BACKFILL_ACTOR } from '@constants/actors';
 import { TransactionStatus, TransactionType } from '@constants/enums';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
@@ -96,6 +97,8 @@ describe('balance evolution net worth series', () => {
   let balanceEvolutionService: BalanceEvolutionService;
   let monthSummaryService: FindMonthSummaryService;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -107,6 +110,7 @@ describe('balance evolution net worth series', () => {
     });
     const db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     moduleRef = await Test.createTestingModule({
       providers: [
@@ -239,7 +243,7 @@ describe('balance evolution net worth series', () => {
   ): Promise<void> {
     const result = await createTransactionService.execute({
       workspaceId: seeded.workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
       categoryId: seeded.categoryId,
       title: `Net worth ${randomUUID()}`,
       status: TransactionStatus.COMPLETED,
@@ -291,7 +295,7 @@ describe('balance evolution net worth series', () => {
 
     const payment = await payCreditCardInvoiceService.execute({
       workspaceId: seeded.workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
       creditCardAccountId: cardId,
       sourceAccountId: checkingId,
       categoryId: seeded.categoryId,
@@ -303,7 +307,7 @@ describe('balance evolution net worth series', () => {
   async function headlineNetWorthInReais(workspaceId: string): Promise<number> {
     const summary = await monthSummaryService.execute({
       workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
     });
     if (summary.isLeft()) throw summary.value;
 
@@ -320,7 +324,7 @@ describe('balance evolution net worth series', () => {
 
       const result = await balanceEvolutionService.execute({
         workspaceId: seeded.workspaceId,
-        sub: randomUUID(),
+        sub: authorId,
         period: '7d',
       });
       if (result.isLeft()) throw result.value;
@@ -339,7 +343,7 @@ describe('balance evolution net worth series', () => {
 
       const result = await balanceEvolutionService.execute({
         workspaceId: seeded.workspaceId,
-        sub: randomUUID(),
+        sub: authorId,
         period: '7d',
       });
       if (result.isLeft()) throw result.value;

@@ -36,10 +36,11 @@ export class ListWorkspacesController {
     return {
       data: {
         workspaces: data.value.workspaces.map(
-          ({ workspace, role, isDefault }) => ({
+          ({ workspace, role, isDefault, members }) => ({
             ...WorkspacePresenter.toHTTP(workspace),
             role,
             isDefault,
+            members,
           }),
         ),
         total: data.value.total,

@@ -3,10 +3,13 @@ import * as schema from '@infra/databases/drizzle/schema';
 import { Transaction } from '@modules/transaction/entities/Transaction';
 
 type TransactionDrizzle = typeof schema.transactions.$inferSelect;
+type TransactionDrizzleWithAuthor = TransactionDrizzle & {
+  createdByName?: string | null;
+};
 type TransactionDrizzleInsert = typeof schema.transactions.$inferInsert;
 
 export class TransactionMapper {
-  static toDomain(raw: TransactionDrizzle): Transaction {
+  static toDomain(raw: TransactionDrizzleWithAuthor): Transaction {
     return Transaction.restore(
       {
         workspaceId: raw.workspaceId,
@@ -25,6 +28,8 @@ export class TransactionMapper {
         installmentCount: raw.installmentCount ?? null,
         invoicePeriodMonth: raw.invoicePeriodMonth ?? null,
         invoicePeriodYear: raw.invoicePeriodYear ?? null,
+        createdBy: raw.createdBy ?? null,
+        createdByName: raw.createdByName ?? null,
         createdAt: raw.createdAt,
         updatedAt: raw.updatedAt ?? null,
       },
@@ -51,6 +56,7 @@ export class TransactionMapper {
       installmentCount: entity.installmentCount,
       invoicePeriodMonth: entity.invoicePeriodMonth,
       invoicePeriodYear: entity.invoicePeriodYear,
+      createdBy: entity.createdBy,
       createdAt: entity.createdAt,
       updatedAt: entity.updatedAt ?? null,
     };

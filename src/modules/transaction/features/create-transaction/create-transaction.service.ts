@@ -73,6 +73,7 @@ export class CreateTransactionService implements Service<
       type: request.type,
       status: resolvedStatus,
       recurringId: null,
+      createdBy: request.sub,
     });
     if (transactionOrError.isLeft()) return left(transactionOrError.value);
     const transaction = transactionOrError.value;

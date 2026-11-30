@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import { TransactionStatus, TransactionType } from '@constants/enums';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { RedisService } from '@infra/cache/redis/RedisService';
@@ -66,6 +67,8 @@ describe('balance rules under concurrent creations on a real postgres', () => {
   let createTransactionService: CreateTransactionService;
   let dateProvider: DateProvider;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -77,6 +80,7 @@ describe('balance rules under concurrent creations on a real postgres', () => {
     });
     const db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     moduleRef = await Test.createTestingModule({
       providers: [
@@ -201,7 +205,7 @@ describe('balance rules under concurrent creations on a real postgres', () => {
       Array.from({ length: CONCURRENCY }, () =>
         createTransactionService.execute({
           workspaceId,
-          sub: randomUUID(),
+          sub: authorId,
           accountId,
           categoryId,
           title: `Concurrent charge ${randomUUID()}`,

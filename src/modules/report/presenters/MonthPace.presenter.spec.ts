@@ -30,6 +30,7 @@ describe('MonthPacePresenter', () => {
       planTotalCents: 3_000,
       planSource: 'declared',
       controlledPlanTotalCents: 2_000,
+      normalPace: null,
       days: [
         {
           day: 1,
@@ -37,6 +38,9 @@ describe('MonthPacePresenter', () => {
           planCents: 1_000,
           controlledSpentCents: 400,
           controlledPlanCents: 666,
+          normalMinCents: null,
+          normalMaxCents: null,
+          normalMidCents: null,
         },
         {
           day: 2,
@@ -44,6 +48,9 @@ describe('MonthPacePresenter', () => {
           planCents: 2_000,
           controlledSpentCents: 400,
           controlledPlanCents: 1_332,
+          normalMinCents: null,
+          normalMaxCents: null,
+          normalMidCents: null,
         },
         {
           day: 3,
@@ -51,6 +58,9 @@ describe('MonthPacePresenter', () => {
           planCents: 3_000,
           controlledSpentCents: null,
           controlledPlanCents: 2_000,
+          normalMinCents: null,
+          normalMaxCents: null,
+          normalMidCents: null,
         },
       ],
     });

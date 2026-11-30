@@ -20,6 +20,7 @@ import {
   CompletedExpenseByLocalDayQuery,
   CompletedExpenseOfCategoryDay,
   CompletedExpenseOfDay,
+  CompletedExpenseOfMonthDay,
   InferenceMonthTotals,
   InferenceTotalsQuery,
   PresetCategory,
@@ -238,6 +239,31 @@ export class BudgetRepositoryImplementation implements BudgetRepository {
       .orderBy(sql`1`);
 
     return rows;
+  }
+
+  async findCompletedExpenseByLocalMonthDay({
+    workspaceId,
+    start,
+    end,
+    timezone,
+  }: CompletedExpenseByLocalDayQuery): Promise<CompletedExpenseOfMonthDay[]> {
+    const localDay = localDayIn(
+      instantOf(schema.transactions.date),
+      sql`${timezone}`,
+    );
+    const localMonth = sql<string>`to_char(${localDay}, 'YYYY-MM')`;
+    const dayOfMonth = sql<number>`EXTRACT(DAY FROM ${localDay})::int`;
+
+    return this.drizzle.db
+      .select({
+        month: localMonth,
+        day: dayOfMonth,
+        totalCents: sum(schema.transactions.amount).mapWith(Number),
+      })
+      .from(schema.transactions)
+      .where(this.completedExpenseInRange(workspaceId, start, end))
+      .groupBy(sql`1`, sql`2`)
+      .orderBy(sql`1`, sql`2`);
   }
 
   async findCategoryMap(

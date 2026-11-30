@@ -167,6 +167,7 @@ export class UpdateTransactionService implements Service<
         categoryId: edit.categoryId,
         description: request.description ?? null,
         recurringId: current.recurringId,
+        createdBy: current.createdBy,
         createdAt: current.createdAt,
         updatedAt: new Date(),
       },

@@ -1,3 +1,5 @@
+import { UserRole } from '@constants/enums';
+import { Workspace } from '@modules/workspace/entities/Workspace';
 import { WorkspaceRepository } from '@modules/workspace/repositories/contracts/WorkspaceRepository';
 import { ListWorkspacesService } from './list-workspaces.service';
 
@@ -70,5 +72,37 @@ describe('ListWorkspacesService', () => {
       2,
       10,
     );
+  });
+
+  it('should forward workspace members from repository', async () => {
+    const workspace = Workspace.create({ name: 'Casa' }, 'ws-1')
+      .value as Workspace;
+    const members = [
+      {
+        id: 'user-1',
+        name: 'Maria',
+        avatarUrl: 'https://cdn.example.com/maria.png',
+        role: UserRole.OWNER,
+      },
+      {
+        id: 'user-2',
+        name: 'João',
+        avatarUrl: null,
+        role: UserRole.USER,
+      },
+    ];
+    workspaceRepository.findByMemberUserId.mockResolvedValue({
+      workspaces: [
+        { workspace, role: UserRole.OWNER, isDefault: true, members },
+      ],
+      total: 1,
+    });
+
+    const result = await service.execute(makeRequest());
+
+    expect(result.isRight()).toBe(true);
+    if (result.isRight()) {
+      expect(result.value.workspaces[0].members).toEqual(members);
+    }
   });
 });
