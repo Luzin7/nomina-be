@@ -350,6 +350,65 @@ describe('auto pay card invoices against a real postgres', () => {
     expect(await claimsOf(cardId)).toHaveLength(0);
   });
 
+  it('does not pay the same invoice twice when later charges exist', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    await db
+      .update(schema.accounts)
+      .set({ balance: AMOUNT * 2 })
+      .where(eq(schema.accounts.id, cardId));
+    await db.insert(schema.transactions).values({
+      id: randomUUID(),
+      workspaceId,
+      accountId: cardId,
+      categoryId: SYSTEM_CATEGORY.CREDIT_CARD_PAYMENT.id,
+      title: 'Later charge',
+      amount: AMOUNT,
+      date: new Date('2024-02-05T15:00:00.000Z'),
+      type: TransactionType.EXPENSE,
+      status: TransactionStatus.COMPLETED,
+    });
+
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      amount: AMOUNT,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      categoryId: undefined,
+    };
+    const results = await Promise.all([
+      payInvoice.execute(request),
+      payInvoice.execute(request),
+    ]);
+
+    expect(results.filter((result) => result.isRight())).toHaveLength(1);
+    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - AMOUNT);
+  });
+
+  it('allows multiple partial payments up to the invoice balance', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      categoryId: undefined,
+    };
+
+    const first = await payInvoice.execute({ ...request, amount: 10_000 });
+    const second = await payInvoice.execute({ ...request, amount: 15_000 });
+
+    expect(first.isRight()).toBe(true);
+    expect(second.isRight()).toBe(true);
+    expect(await paymentsOf(cardId)).toHaveLength(2);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - AMOUNT);
+  });
+
   it('should cascade the claim away when the payment is deleted and settle again', async () => {
     const { workspaceId, cardId, sourceId } = await seedAutopayCard();
     await service.execute();
