@@ -49,6 +49,7 @@ import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { CreateInstallmentPurchaseController } from './create-installment-purchase.controller';
@@ -368,7 +369,7 @@ describe('create installment purchase against a real database', () => {
     expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE - 1000n);
   });
 
-  it('uses the workspace day and the account timezone when the dates differ', async () => {
+  it('uses the workspace day when the account timezone differs', async () => {
     const seed = await seedWorkspace(SAO_PAULO_TIMEZONE);
     dateProvider.fixedNow = PINNED_NOW;
     const result = await recurringService.executeDetailed({
@@ -386,8 +387,40 @@ describe('create installment purchase against a real database', () => {
     expect(result.isRight()).toBe(true);
     const transactions = await transactionsOf(seed.workspaceId);
     expect(transactions).toHaveLength(1);
-    expect(transactions[0].status).toBe(TransactionStatus.PENDING);
-    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE);
+    expect(transactions[0].date).toEqual(new Date('2026-10-24T00:00:00Z'));
+    expect(transactions[0].status).toBe(TransactionStatus.COMPLETED);
+    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE - 1000n);
+  });
+
+  it('audits rules whose stored dates differ between account and workspace', async () => {
+    const audit = readFileSync(
+      resolve(
+        MIGRATIONS_FOLDER,
+        'pre-checks/workspace_timezone_mismatch.audit.sql',
+      ),
+      'utf8',
+    );
+    const [before] = await queryClient.unsafe(audit);
+    const seed = await seedWorkspace('Pacific/Auckland');
+    dateProvider.fixedNow = new Date('2026-10-24T12:00:00Z');
+    await recurringService.executeDetailed({
+      ...seed,
+      sub: authorId,
+      title: 'Conta fixa',
+      amount: 1000n,
+      type: TransactionType.EXPENSE,
+      frequency: RecurrenceFrequency.MONTHLY,
+      interval: 1,
+      startDate: '2026-11-24',
+      firstOccurrenceDate: '2026-10-24',
+    });
+    const [row] = await queryClient.unsafe(audit);
+    expect(Number(row.accounts_with_different_timezones)).toBe(
+      Number(before.accounts_with_different_timezones) + 1,
+    );
+    expect(Number(row.rules_with_different_start_days)).toBe(
+      Number(before.rules_with_different_start_days) + 1,
+    );
   });
 
   it('completes the first installment today and moves the balance once', async () => {

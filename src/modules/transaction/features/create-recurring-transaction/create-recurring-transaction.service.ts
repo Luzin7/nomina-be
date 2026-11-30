@@ -148,8 +148,8 @@ export class CreateRecurringTransactionService implements Service<
     const firstResult = await this.persistRecurring(
       request,
       recurring,
-      today,
-      accountTz,
+      workspaceTz ? this.dateProvider.startOfDay(now, workspaceTz) : today,
+      workspaceTz ?? accountTz,
     );
     if (firstResult.isLeft()) return left(firstResult.value);
     const firstTransaction = firstResult.value;
