@@ -114,7 +114,7 @@ const WRITES: Record<string, Kind[]> = {
   'transaction/features/pay-credit-card-invoice/pay-credit-card-invoice.service.ts':
     ['ledger', 'month'],
   'transaction/features/create-recurring-transaction/create-recurring-transaction.service.ts':
-    ['ledger'],
+    ['ledger', 'month'],
   'transaction/features/update-recurring-transaction/update-recurring-transaction.service.ts':
     ['ledger'],
   'transaction/features/delete-recurring-transaction/delete-recurring-transaction.service.ts':
@@ -190,7 +190,7 @@ const WRITE_CLASSES: Record<string, WriteClass> = {
   'transaction/features/pay-credit-card-invoice/pay-credit-card-invoice.service.ts':
     'date',
   'transaction/features/create-recurring-transaction/create-recurring-transaction.service.ts':
-    'none',
+    'date',
   'transaction/features/update-recurring-transaction/update-recurring-transaction.service.ts':
     'none',
   'transaction/features/delete-recurring-transaction/delete-recurring-transaction.service.ts':
