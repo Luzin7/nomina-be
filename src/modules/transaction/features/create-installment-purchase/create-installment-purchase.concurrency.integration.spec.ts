@@ -1,6 +1,7 @@
 import { seedUser } from '@modules/user/test-helpers/seed-user';
 import {
   BalanceMovementCause,
+  RecurrenceFrequency,
   TransactionStatus,
   TransactionType,
 } from '@constants/enums';
@@ -52,6 +53,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { CreateInstallmentPurchaseController } from './create-installment-purchase.controller';
 import { CreateInstallmentPurchaseService } from './create-installment-purchase.service';
+import { CreateRecurringTransactionService } from '../create-recurring-transaction/create-recurring-transaction.service';
 
 const OPENING_BALANCE = 50_000n;
 const TOTAL_AMOUNT = 10_000n;
@@ -130,6 +132,7 @@ describe('create installment purchase against a real database', () => {
   let categoryRepository: CategoryRepository;
   let transactionRepository: TransactionRepository;
   let purchaseService: CreateInstallmentPurchaseService;
+  let recurringService: CreateRecurringTransactionService;
   let generationJob: GenerateRecurringTransactionsJobService;
 
   let authorId: string;
@@ -180,6 +183,7 @@ describe('create installment purchase against a real database', () => {
           useClass: CalculateNextGenerationDateService,
         },
         CreateInstallmentPurchaseService,
+        CreateRecurringTransactionService,
         GenerateRecurringTransactionsJobService,
       ],
     }).compile();
@@ -191,6 +195,7 @@ describe('create installment purchase against a real database', () => {
     categoryRepository = moduleRef.get(CategoryRepository);
     transactionRepository = moduleRef.get(TransactionRepository);
     purchaseService = moduleRef.get(CreateInstallmentPurchaseService);
+    recurringService = moduleRef.get(CreateRecurringTransactionService);
     generationJob = moduleRef.get(GenerateRecurringTransactionsJobService);
   });
 
@@ -295,6 +300,73 @@ describe('create installment purchase against a real database', () => {
 
     return account.balance;
   }
+
+  it('persists the rule and today transaction with the balance effect', async () => {
+    const seed = await seedWorkspace();
+    dateProvider.fixedNow = new Date('2026-10-24T12:00:00Z');
+    const result = await recurringService.executeDetailed({
+      ...seed,
+      sub: authorId,
+      title: 'Conta fixa',
+      amount: 1000n,
+      type: TransactionType.EXPENSE,
+      frequency: RecurrenceFrequency.MONTHLY,
+      interval: 1,
+      startDate: '2026-11-24',
+      firstOccurrenceDate: '2026-10-24',
+    });
+    expect(result.isRight()).toBe(true);
+    expect(await plansOf(seed.workspaceId)).toHaveLength(1);
+    expect(await transactionsOf(seed.workspaceId)).toHaveLength(1);
+    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE - 1000n);
+  });
+
+  it('rolls back the rule and balance when the transaction insert fails', async () => {
+    const seed = await seedWorkspace();
+    dateProvider.fixedNow = new Date('2026-10-24T12:00:00Z');
+    await expect(
+      recurringService.executeDetailed({
+        ...seed,
+        sub: randomUUID(),
+        title: 'Conta fixa',
+        amount: 1000n,
+        type: TransactionType.EXPENSE,
+        frequency: RecurrenceFrequency.MONTHLY,
+        interval: 1,
+        startDate: '2026-11-24',
+        firstOccurrenceDate: '2026-10-24',
+      }),
+    ).rejects.toThrow();
+    expect(await plansOf(seed.workspaceId)).toHaveLength(0);
+    expect(await transactionsOf(seed.workspaceId)).toHaveLength(0);
+    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE);
+  });
+
+  it('rejects a repeated creation without writing a second rule or transaction', async () => {
+    const seed = await seedWorkspace();
+    dateProvider.fixedNow = new Date('2026-10-24T12:00:00Z');
+    const request = {
+      ...seed,
+      sub: authorId,
+      idempotencyKey: 'same-key',
+      title: 'Conta fixa',
+      amount: 1000n,
+      type: TransactionType.EXPENSE,
+      frequency: RecurrenceFrequency.MONTHLY,
+      interval: 1,
+      startDate: '2026-11-24',
+      firstOccurrenceDate: '2026-10-24',
+    };
+    const results = await Promise.all([
+      recurringService.executeDetailed(request),
+      recurringService.executeDetailed(request),
+    ]);
+    expect(results.filter((result) => result.isRight())).toHaveLength(1);
+    expect(results.filter((result) => result.isLeft())).toHaveLength(1);
+    expect(await plansOf(seed.workspaceId)).toHaveLength(1);
+    expect(await transactionsOf(seed.workspaceId)).toHaveLength(1);
+    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE - 1000n);
+  });
 
   it('completes the first installment today and moves the balance once', async () => {
     dateProvider.fixedNow = PINNED_NOW;

@@ -913,3 +913,13 @@ export const invoicePaymentKeys = pgTable('invoice_payment_keys', {
     .defaultNow()
     .notNull(),
 });
+
+export const recurringCreationKeys = pgTable('recurring_creation_keys', {
+  keyHash: text('key_hash').primaryKey(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+    .defaultNow()
+    .notNull(),
+});

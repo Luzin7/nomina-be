@@ -57,6 +57,7 @@ import { instantOf, localDayIn } from '@infra/databases/drizzle/sql-helpers';
 import * as schema from '../schema';
 import { ensureEntityId } from './ensure-entity-id';
 import { InvoicePaymentAlreadyProcessedError } from '@modules/transaction/errors/InvoicePaymentAlreadyProcessedError';
+import { RecurringCreationAlreadyProcessedError } from '@modules/transaction/errors/RecurringCreationAlreadyProcessedError';
 import {
   installmentCountSql,
   installmentNumberSql,
@@ -325,6 +326,18 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
     try {
       await this.drizzle.db.transaction(async (tx) => {
         const accounts = await this.lockAccountsForWrite(tx, firstInstallment);
+
+        if (context.recurringCreationKeyHash) {
+          const [key] = await tx
+            .insert(schema.recurringCreationKeys)
+            .values({
+              keyHash: context.recurringCreationKeyHash,
+              workspaceId: recurring.workspaceId,
+            })
+            .onConflictDoNothing()
+            .returning({ keyHash: schema.recurringCreationKeys.keyHash });
+          if (!key) throw new RecurringCreationAlreadyProcessedError();
+        }
 
         await tx
           .insert(schema.recurringTransactions)
