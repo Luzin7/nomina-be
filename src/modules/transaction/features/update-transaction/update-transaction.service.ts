@@ -66,7 +66,7 @@ export class UpdateTransactionService implements Service<
     const resolvedEdit = this.resolveEdit(
       request,
       categoryId.value,
-      accountsResult.value.get(request.accountId)!,
+      await this.workspaceTimezone.execute(request.workspaceId),
     );
 
     let previousDate: Date | null = null;
@@ -134,15 +134,12 @@ export class UpdateTransactionService implements Service<
   private resolveEdit(
     request: Request,
     categoryId: string,
-    sourceAccount: AnyAccount,
+    timezone: string,
   ): ResolvedEdit {
-    const date = this.dateProvider.startOfDay(
-      request.date,
-      sourceAccount.timezone,
-    );
+    const date = this.dateProvider.startOfDay(request.date, timezone);
     const today = this.dateProvider.startOfDay(
       this.dateProvider.now(),
-      sourceAccount.timezone,
+      timezone,
     );
 
     return {

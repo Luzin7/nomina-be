@@ -5,7 +5,6 @@ import { cardInvoiceWindowOf } from '@modules/account/valueObjects/CardInvoiceWi
 import { InvoiceCalendar } from '@modules/account/valueObjects/InvoiceCalendar';
 import { buildInvoiceStatementFromTotals } from '@modules/account/valueObjects/InvoiceStatement';
 import { Injectable } from '@nestjs/common';
-import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { AccountScanTruncatedError } from '../errors';
 import type { AvailableToSpendInsight } from '../valueObjects/AvailableToSpend';
 import {
@@ -16,7 +15,12 @@ import {
 const ACCOUNT_SCAN_PAGE_SIZE = 200;
 const PT_BR = 'pt-BR';
 
-type Request = { workspaceId: string; sub: string; today: string };
+type Request = {
+  workspaceId: string;
+  sub: string;
+  today: string;
+  timezone: string;
+};
 
 const invoiceKeyOf = ({ year, month }: CardDueInWindow): string =>
   `${year}-${String(month).padStart(2, '0')}`;
@@ -29,12 +33,12 @@ export class CardBillDueInsightService {
   constructor(
     private readonly listAccounts: ListAccountsService,
     private readonly cardInvoiceRepository: CardInvoiceRepository,
-    private readonly dateProvider: DateProvider,
   ) {}
 
   async execute({
     workspaceId,
     today,
+    timezone,
   }: Request): Promise<AvailableToSpendInsight | null> {
     const listed = await this.listAccounts.execute({
       page: 1,
@@ -58,15 +62,16 @@ export class CardBillDueInsightService {
     const totals = await this.cardInvoiceRepository.findTotals(
       workspaceId,
       due.map((entry) =>
-        cardInvoiceWindowOf(
-          entry.card,
-          new InvoiceCalendar({
+        cardInvoiceWindowOf({
+          card: entry.card,
+          calendar: new InvoiceCalendar({
             closingDaysBeforeDue: entry.card.closingDaysBeforeDue,
             dueDay: entry.card.dueDay as number,
           }),
-          invoiceKeyOf(entry),
-          this.todayOf(entry.card),
-        ),
+          key: invoiceKeyOf(entry),
+          today,
+          timezone,
+        }),
       ),
     );
     const payable = due.filter(
@@ -86,13 +91,5 @@ export class CardBillDueInsightService {
       },
       href: `/accounts?card=${nearest.card.id}`,
     };
-  }
-
-  private todayOf(card: CreditCard): string {
-    return this.dateProvider.format(
-      this.dateProvider.now(),
-      'YYYY-MM-DD',
-      card.timezone,
-    );
   }
 }

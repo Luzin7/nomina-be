@@ -146,6 +146,13 @@ describe('spendable reads against a real postgres', () => {
     });
   }
 
+  it('uses the workspace timezone for recurring calculations', async () => {
+    await insertAccount('timezone-checking', { timezone: 'Pacific/Auckland' });
+    await insertRecurring({ accountId: 'timezone-checking' });
+    const [recurrence] = await spendable.listActiveRecurrences(workspaceId);
+    expect(recurrence.timezone).toBe(TIMEZONE);
+  });
+
   async function insertAccount(
     id: string,
     overrides: Partial<typeof schema.accounts.$inferInsert> = {},

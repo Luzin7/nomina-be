@@ -103,7 +103,7 @@ export class ListOpenCardInvoicesService implements Service<
     const today = this.localTodayOf(timezone);
     const cycleWindow = CycleWindow.of(today, cycle);
     const bills = cards.map((entry) =>
-      this.openBillOf(entry, today, cycleWindow),
+      this.openBillOf({ entry, today, cycleWindow, timezone }),
     );
     const totals = await this.cardInvoiceRepository.findTotals(
       workspaceId,
@@ -114,11 +114,17 @@ export class ListOpenCardInvoicesService implements Service<
     return right({ invoices });
   }
 
-  private openBillOf(
-    { card, calendar }: CardWithCycle,
-    today: PlainDate,
-    cycleWindow: CycleWindow,
-  ): OpenBillOfCard {
+  private openBillOf({
+    entry: { card, calendar },
+    today,
+    cycleWindow,
+    timezone,
+  }: {
+    entry: CardWithCycle;
+    today: PlainDate;
+    cycleWindow: CycleWindow;
+    timezone: string;
+  }): OpenBillOfCard {
     const current = calendar.bounds(calendar.invoiceKeyFor(today));
     const candidate = openInvoiceOf(calendar, current, cycleWindow);
     const keys =
@@ -133,7 +139,7 @@ export class ListOpenCardInvoicesService implements Service<
       candidate,
       keys,
       windows: keys.map((key) =>
-        cardInvoiceWindowOf(card, calendar, key, today),
+        cardInvoiceWindowOf({ card, calendar, key, today, timezone }),
       ),
     };
   }

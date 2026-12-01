@@ -9,6 +9,7 @@ export type BalanceMovementContext = {
   cause?: BalanceMovementCause;
   actorId: string;
   invoicePaymentKeyHash?: string;
+  recurringCreationKeyHash?: string;
   validate?: (
     accounts: Map<string, AnyAccount>,
   ) => Promise<Either<Error, void>>;

@@ -1,4 +1,4 @@
-import { RecurrenceFrequency } from '@constants/enums';
+import { RecurrenceFrequency, TransactionStatus } from '@constants/enums';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { CreditCard } from '@modules/account/entities/CreditCardAccount';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
@@ -6,9 +6,14 @@ import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 import { CategoryNotFoundError } from '@modules/category/errors';
 import { CategoryRepository } from '@modules/category/repositories/contracts/CategoryRepository';
 import { RecurringTransaction } from '@modules/transaction/entities/RecurringTransaction';
+import { Transaction } from '@modules/transaction/entities/Transaction';
+import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   CreditCardTransferNotAllowedError,
   StartDateCannotBeTodayOrPastError,
+  FirstOccurrenceMustBeTodayError,
 } from '@modules/transaction/errors';
 import { RecurringTransactionRepository } from '@modules/transaction/repositories/contracts/RecurringTransactionRepository';
 import { Injectable } from '@nestjs/common';
@@ -20,9 +25,13 @@ import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { calculateInstallmentEndDate } from '@utils/installmentSchedule';
 import { MoneyUtils } from '@utils/MoneyUtils';
 import { CreateRecurringTransactionRequest } from './create-recurring-transaction.dto';
-import { invalidateLedgerReads } from '@shared/cache/report-cache';
+import {
+  invalidateLedgerReads,
+  invalidateMonthReads,
+} from '@shared/cache/report-cache';
 
-type Request = CreateRecurringTransactionRequest & TokenPayloadBase;
+type Request = CreateRecurringTransactionRequest &
+  TokenPayloadBase & { idempotencyKey?: string };
 
 @Injectable()
 export class CreateRecurringTransactionService implements Service<
@@ -36,11 +45,26 @@ export class CreateRecurringTransactionService implements Service<
     private readonly categoryRepository: CategoryRepository,
     private readonly dateProvider: DateProvider,
     private readonly redisService: CacheProvider,
+    private readonly transactionRepository: TransactionRepository,
+    private readonly workspaceTimezone: GetWorkspaceTimezoneService,
   ) {}
 
   async execute(
     request: Request,
   ): Promise<Either<Error, RecurringTransaction>> {
+    const result = await this.executeDetailed(request);
+    if (result.isLeft()) return left(result.value);
+    return right(result.value.recurring);
+  }
+
+  async executeDetailed(
+    request: Request,
+  ): Promise<
+    Either<
+      Error,
+      { recurring: RecurringTransaction; firstTransaction: Transaction | null }
+    >
+  > {
     const {
       workspaceId,
       accountId,
@@ -68,48 +92,79 @@ export class CreateRecurringTransactionService implements Service<
     if (categoryResult.isLeft()) return left(categoryResult.value);
     const resolvedCategoryId = categoryResult.value;
 
-    const accountTz = account.timezone;
-    const start = this.dateProvider.startOfDay(startDate, accountTz);
-    const today = this.dateProvider.startOfDay(
-      this.dateProvider.now(),
-      accountTz,
-    );
+    const workspaceTz = await this.workspaceTimezone.execute(workspaceId);
+    const start = this.dateProvider.startOfDay(startDate, workspaceTz);
+    const now = this.dateProvider.now();
+    const today = this.dateProvider.startOfDay(now, workspaceTz);
 
     if (start <= today) {
       return left(new StartDateCannotBeTodayOrPastError());
     }
 
+    if (
+      request.firstOccurrenceDate &&
+      (request.amount === undefined ||
+        request.firstOccurrenceDate !==
+          this.dateProvider.format(now, 'YYYY-MM-DD', workspaceTz))
+    )
+      return left(new FirstOccurrenceMustBeTodayError());
+
     const { amount, end, installmentCount } = this.resolveAmountAndEndDate(
       request,
       start,
       endDate,
-      accountTz,
+      workspaceTz,
     );
 
-    const recurringOrError = RecurringTransaction.create({
-      workspaceId,
-      accountId,
-      destinationAccountId: destinationAccountId ?? null,
-      title: request.title,
-      description: request.description ?? null,
-      categoryId: resolvedCategoryId,
-      amount,
-      frequency: request.frequency as RecurrenceFrequency,
-      interval: request.interval,
-      installmentCount,
-      type: request.type,
-      startDate: start,
-      endDate: end,
-      active: request.active,
-    });
+    const recurringOrError = RecurringTransaction.create(
+      {
+        workspaceId,
+        accountId,
+        destinationAccountId: destinationAccountId ?? null,
+        title: request.title,
+        description: request.description ?? null,
+        categoryId: resolvedCategoryId,
+        amount,
+        frequency: request.frequency as RecurrenceFrequency,
+        interval: request.interval,
+        installmentCount,
+        type: request.type,
+        startDate: start,
+        endDate: end,
+        active: request.active,
+      },
+      randomUUID(),
+    );
 
     if (recurringOrError.isLeft()) {
       return left(recurringOrError.value);
     }
 
-    const created = await this.recurringRepository.create(
-      recurringOrError.value,
-    );
+    const recurring = recurringOrError.value;
+    const firstResult = await this.persistRecurring({
+      request,
+      recurring,
+      today,
+      timezone: workspaceTz,
+    });
+    if (firstResult.isLeft()) return left(firstResult.value);
+    const firstTransaction = firstResult.value;
+
+    if (firstTransaction) {
+      await invalidateMonthReads(
+        this.redisService,
+        workspaceId,
+        [
+          this.dateProvider.format(
+            firstTransaction.date,
+            'YYYY-MM',
+            workspaceTz,
+          ),
+        ],
+        'create-recurring-transaction',
+      );
+      return right({ recurring, firstTransaction });
+    }
 
     await invalidateLedgerReads(
       this.redisService,
@@ -117,7 +172,71 @@ export class CreateRecurringTransactionService implements Service<
       'create-recurring-transaction',
     );
 
-    return right(created);
+    return right({ recurring, firstTransaction });
+  }
+
+  private async persistRecurring({
+    request,
+    recurring,
+    today,
+    timezone,
+  }: {
+    request: Request;
+    recurring: RecurringTransaction;
+    today: Date;
+    timezone: string;
+  }): Promise<Either<Error, Transaction | null>> {
+    if (!request.firstOccurrenceDate) {
+      await this.recurringRepository.create(recurring);
+      return right(null);
+    }
+    const firstDate = this.dateProvider.startOfDay(
+      request.firstOccurrenceDate,
+      timezone,
+    );
+    const first = Transaction.create(
+      {
+        workspaceId: request.workspaceId,
+        accountId: request.accountId,
+        categoryId: recurring.categoryId,
+        destinationAccountId: request.destinationAccountId ?? null,
+        title: request.title,
+        description: request.description ?? null,
+        amount: recurring.amount,
+        date: firstDate,
+        type: request.type,
+        status:
+          firstDate > today
+            ? TransactionStatus.PENDING
+            : TransactionStatus.COMPLETED,
+        recurringId: recurring.id,
+        createdBy: request.sub,
+      },
+      randomUUID(),
+    );
+    if (first.isLeft()) return left(first.value);
+    const persisted = await this.transactionRepository.createInstallmentPlan(
+      { recurring, firstInstallment: first.value },
+      {
+        actorId: request.sub,
+        ...(request.idempotencyKey
+          ? {
+              recurringCreationKeyHash: createHash('sha256')
+                .update(
+                  JSON.stringify([
+                    'recurring-create',
+                    request.workspaceId,
+                    request.sub,
+                    request.idempotencyKey,
+                  ]),
+                )
+                .digest('hex'),
+            }
+          : {}),
+      },
+    );
+    if (persisted.isLeft()) return left(persisted.value);
+    return right(first.value);
   }
 
   private async validateDestinationAccount(

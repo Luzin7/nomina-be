@@ -235,6 +235,13 @@ describe('CreateTransactionService', () => {
     );
   });
 
+  it('interprets the transaction day in the workspace timezone', async () => {
+    arrangeSuccessMocks();
+    workspaceTimezone.execute.mockResolvedValue('UTC');
+    await service.execute(makeRequest({ date: '2023-12-15' }));
+    expect(dateProvider.startOfDay).toHaveBeenCalledWith('2023-12-15', 'UTC');
+  });
+
   it('should create a transaction and return right on success', async () => {
     arrangeSuccessMocks();
     const lockedAccount = makeAccount();

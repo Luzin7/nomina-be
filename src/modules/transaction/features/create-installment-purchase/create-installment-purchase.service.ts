@@ -83,7 +83,7 @@ export class CreateInstallmentPurchaseService implements Service<
     );
     if (categoryError) return left(categoryError);
 
-    const timezone = account.timezone;
+    const timezone = await this.workspaceTimezone.execute(workspaceId);
     const firstDate = this.dateProvider.startOfDay(
       request.purchaseDate,
       timezone,

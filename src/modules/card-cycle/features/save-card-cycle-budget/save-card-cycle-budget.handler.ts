@@ -21,6 +21,7 @@ import { Service } from '@shared/core/contracts/Service';
 import { Either, left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { SaveCardCycleBudgetRequest } from './save-card-cycle-budget.dto';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 
 type Request = SaveCardCycleBudgetRequest &
   Pick<TokenPayloadSchema, 'workspaceId'> & { accountId: string };
@@ -42,6 +43,7 @@ export class SaveCardCycleBudgetService implements Service<
     private readonly cardCycleRepository: CardCycleRepository,
     private readonly dateProvider: DateProvider,
     private readonly cache: CacheProvider,
+    private readonly workspaceTimezone: GetWorkspaceTimezoneService,
   ) {}
 
   async execute(
@@ -62,7 +64,8 @@ export class SaveCardCycleBudgetService implements Service<
     const dueDay: number | null = account.dueDay;
     if (dueDay === null) return left(new CardCycleNotConfiguredError());
 
-    const currentDueDate = this.currentDueDateOf(account, dueDay);
+    const timezone = await this.workspaceTimezone.execute(request.workspaceId);
+    const currentDueDate = this.currentDueDateOf(account, dueDay, timezone);
     if (request.effectiveFrom < currentDueDate)
       return left(new HistoricalCardCycleBudgetError());
 
@@ -92,7 +95,11 @@ export class SaveCardCycleBudgetService implements Service<
     }
   }
 
-  private currentDueDateOf(account: CreditCard, dueDay: number): string {
+  private currentDueDateOf(
+    account: CreditCard,
+    dueDay: number,
+    timezone: string,
+  ): string {
     const calendar = new InvoiceCalendar({
       dueDay,
       closingDaysBeforeDue: account.closingDaysBeforeDue,
@@ -100,7 +107,7 @@ export class SaveCardCycleBudgetService implements Service<
     const today = this.dateProvider.format(
       this.dateProvider.now(),
       'YYYY-MM-DD',
-      account.timezone,
+      timezone,
     );
 
     return calendar.bounds(calendar.invoiceKeyFor(today)).dueDate;

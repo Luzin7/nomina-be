@@ -106,11 +106,14 @@ export class PayCreditCardInvoiceService implements Service<
 
     const amountBigInt = BigInt(props.amount);
     const now = this.dateProvider.now();
-    const today = this.dateProvider.startOfDay(now, creditCardAccount.timezone);
+    const workspaceTimeZone = await this.workspaceTimezone.execute(
+      props.workspaceId,
+    );
+    const today = this.dateProvider.startOfDay(now, workspaceTimeZone);
     const paidAt = this.dateProvider.format(
       now,
       'DD/MM/YYYY - HH:mm:ss',
-      creditCardAccount.timezone,
+      workspaceTimeZone,
     );
 
     const invoiceKey = `${props.year}-${String(props.month).padStart(2, '0')}`;
@@ -135,9 +138,6 @@ export class PayCreditCardInvoiceService implements Service<
 
     if (transactionOrError.isLeft()) return left(transactionOrError.value);
     const transaction = transactionOrError.value;
-    const workspaceTimeZone = await this.workspaceTimezone.execute(
-      props.workspaceId,
-    );
     const localToday = this.dateProvider.format(
       now,
       'YYYY-MM-DD',
@@ -165,12 +165,13 @@ export class PayCreditCardInvoiceService implements Service<
             }
           : {}),
         validate: (accounts) =>
-          this.validateInvoiceAmount(
+          this.validateInvoiceAmount({
             accounts,
             transaction,
             invoiceKey,
-            localToday,
-          ),
+            today: localToday,
+            timezone: workspaceTimeZone,
+          }),
       },
     );
     if (persisted.isLeft()) return left(persisted.value);
@@ -185,12 +186,19 @@ export class PayCreditCardInvoiceService implements Service<
     return right(transaction);
   }
 
-  private async validateInvoiceAmount(
-    accounts: Map<string, AnyAccount>,
-    transaction: Transaction,
-    invoiceKey: string,
-    today: string,
-  ): Promise<Either<Error, void>> {
+  private async validateInvoiceAmount({
+    accounts,
+    transaction,
+    invoiceKey,
+    today,
+    timezone,
+  }: {
+    accounts: Map<string, AnyAccount>;
+    transaction: Transaction;
+    invoiceKey: string;
+    today: string;
+    timezone: string;
+  }): Promise<Either<Error, void>> {
     const card =
       transaction.destinationAccountId &&
       accounts.get(transaction.destinationAccountId);
@@ -202,7 +210,13 @@ export class PayCreditCardInvoiceService implements Service<
       dueDay: card.dueDay,
       closingDaysBeforeDue: card.closingDaysBeforeDue,
     });
-    const window = cardInvoiceWindowOf(card, calendar, invoiceKey, today);
+    const window = cardInvoiceWindowOf({
+      card,
+      calendar,
+      key: invoiceKey,
+      today,
+      timezone,
+    });
     const [totals] = await this.cardInvoiceRepository.findTotals(
       transaction.workspaceId,
       [window],

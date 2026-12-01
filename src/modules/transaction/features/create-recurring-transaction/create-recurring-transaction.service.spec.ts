@@ -9,6 +9,8 @@ import { AccountRepository } from '@modules/account/repositories/contracts/Accou
 import { CategoryRepository } from '@modules/category/repositories/contracts/CategoryRepository';
 import { Category } from '@modules/category/entities/Category';
 import { CategoryNotFoundError } from '@modules/category/errors';
+import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
+import { right, left } from '@shared/core/errors/Either';
 import { RecurringTransactionRepository } from '@modules/transaction/repositories/contracts/RecurringTransactionRepository';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
@@ -67,8 +69,12 @@ describe('CreateRecurringTransactionService', () => {
   let categoryRepository: jest.Mocked<CategoryRepository>;
   let dateProvider: jest.Mocked<DateProvider>;
   let cacheProvider: jest.Mocked<CacheProvider>;
+  let transactionRepository: jest.Mocked<TransactionRepository>;
 
   beforeEach(() => {
+    transactionRepository = {
+      createInstallmentPlan: jest.fn().mockResolvedValue(right(undefined)),
+    } as unknown as jest.Mocked<TransactionRepository>;
     recurringRepository = {
       create: jest.fn(),
       update: jest.fn(),
@@ -132,7 +138,7 @@ describe('CreateRecurringTransactionService', () => {
           result.setUTCFullYear(result.getUTCFullYear() + amount);
         return result;
       }),
-      format: jest.fn(),
+      format: jest.fn((date) => new Date(date).toISOString().slice(0, 10)),
       toTimezone: jest.fn(),
       addDaysInCurrentDate: jest.fn(),
       parse: jest.fn(),
@@ -153,6 +159,8 @@ describe('CreateRecurringTransactionService', () => {
       categoryRepository,
       dateProvider,
       cacheProvider,
+      transactionRepository,
+      { execute: jest.fn().mockResolvedValue('America/Sao_Paulo') } as never,
     );
   });
 
@@ -163,6 +171,45 @@ describe('CreateRecurringTransactionService', () => {
     categoryRepository.findById.mockResolvedValue(makeCategory());
     recurringRepository.create.mockImplementation(async (r) => r);
   }
+
+  it('creates today and the rule together', async () => {
+    arrangeSuccessMocks();
+    const result = await service.executeDetailed(
+      makeRequest({ firstOccurrenceDate: '2024-01-01' }),
+    );
+    expect(result.isRight()).toBe(true);
+    expect(transactionRepository.createInstallmentPlan).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(recurringRepository.create).not.toHaveBeenCalled();
+    if (result.isLeft()) return;
+    expect(result.value.firstTransaction?.date).toEqual(new Date('2024-01-01'));
+    expect(result.value.firstTransaction?.recurringId).toBe(
+      result.value.recurring.id,
+    );
+  });
+
+  it('returns a failure when the joint write fails', async () => {
+    arrangeSuccessMocks();
+    transactionRepository.createInstallmentPlan.mockResolvedValue(
+      left(new UnauthorizedError()),
+    );
+    const result = await service.executeDetailed(
+      makeRequest({ firstOccurrenceDate: '2024-01-01' }),
+    );
+    expect(result.isLeft()).toBe(true);
+    expect(recurringRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a first occurrence outside today without writing', async () => {
+    arrangeSuccessMocks();
+    const result = await service.executeDetailed(
+      makeRequest({ firstOccurrenceDate: '2024-01-02' }),
+    );
+    expect(result.isLeft()).toBe(true);
+    expect(transactionRepository.createInstallmentPlan).not.toHaveBeenCalled();
+    expect(recurringRepository.create).not.toHaveBeenCalled();
+  });
 
   it('should return left(UnauthorizedError) when account is not found', async () => {
     accountRepository.findById.mockResolvedValue(null);

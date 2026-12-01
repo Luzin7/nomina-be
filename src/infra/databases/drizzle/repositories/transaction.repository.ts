@@ -57,6 +57,7 @@ import { instantOf, localDayIn } from '@infra/databases/drizzle/sql-helpers';
 import * as schema from '../schema';
 import { ensureEntityId } from './ensure-entity-id';
 import { InvoicePaymentAlreadyProcessedError } from '@modules/transaction/errors/InvoicePaymentAlreadyProcessedError';
+import { RecurringCreationAlreadyProcessedError } from '@modules/transaction/errors/RecurringCreationAlreadyProcessedError';
 import {
   installmentCountSql,
   installmentNumberSql,
@@ -115,8 +116,8 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       this.drizzle.db
         .select({
           transaction: schema.transactions,
-          installmentNumber: installmentNumberSql(schema.accounts.timezone),
-          installmentCount: installmentCountSql(schema.accounts.timezone),
+          installmentNumber: installmentNumberSql(schema.workspaces.timezone),
+          installmentCount: installmentCountSql(schema.workspaces.timezone),
           createdByName: schema.users.name,
         })
         .from(schema.transactions)
@@ -124,9 +125,9 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
           schema.recurringTransactions,
           eq(schema.recurringTransactions.id, schema.transactions.recurringId),
         )
-        .leftJoin(
-          schema.accounts,
-          eq(schema.accounts.id, schema.recurringTransactions.accountId),
+        .innerJoin(
+          schema.workspaces,
+          eq(schema.workspaces.id, schema.transactions.workspaceId),
         )
         .leftJoin(
           schema.users,
@@ -325,6 +326,18 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
     try {
       await this.drizzle.db.transaction(async (tx) => {
         const accounts = await this.lockAccountsForWrite(tx, firstInstallment);
+
+        if (context.recurringCreationKeyHash) {
+          const [key] = await tx
+            .insert(schema.recurringCreationKeys)
+            .values({
+              keyHash: context.recurringCreationKeyHash,
+              workspaceId: recurring.workspaceId,
+            })
+            .onConflictDoNothing()
+            .returning({ keyHash: schema.recurringCreationKeys.keyHash });
+          if (!key) throw new RecurringCreationAlreadyProcessedError();
+        }
 
         await tx
           .insert(schema.recurringTransactions)
@@ -704,6 +717,10 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         schema.accounts,
         eq(schema.accounts.id, schema.transactions.accountId),
       )
+      .innerJoin(
+        schema.workspaces,
+        eq(schema.workspaces.id, schema.transactions.workspaceId),
+      )
       .where(due)
       .orderBy(schema.transactions.date, schema.transactions.id)
       .limit(limit);
@@ -714,6 +731,10 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       .innerJoin(
         schema.accounts,
         eq(schema.accounts.id, schema.transactions.accountId),
+      )
+      .innerJoin(
+        schema.workspaces,
+        eq(schema.workspaces.id, schema.transactions.workspaceId),
       )
       .where(due);
 
@@ -728,11 +749,11 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
   private dueCardTransactionsFilter(now: Date) {
     const transactionDay = localDayIn(
       instantOf(schema.transactions.date),
-      schema.accounts.timezone,
+      schema.workspaces.timezone,
     );
     const today = localDayIn(
       sql`${now.toISOString()}::timestamptz`,
-      schema.accounts.timezone,
+      schema.workspaces.timezone,
     );
 
     return and(

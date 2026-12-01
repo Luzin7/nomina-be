@@ -1,6 +1,7 @@
 import { seedUser } from '@modules/user/test-helpers/seed-user';
 import {
   BalanceMovementCause,
+  RecurrenceFrequency,
   TransactionStatus,
   TransactionType,
 } from '@constants/enums';
@@ -48,10 +49,12 @@ import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { CreateInstallmentPurchaseController } from './create-installment-purchase.controller';
 import { CreateInstallmentPurchaseService } from './create-installment-purchase.service';
+import { CreateRecurringTransactionService } from '../create-recurring-transaction/create-recurring-transaction.service';
 
 const OPENING_BALANCE = 50_000n;
 const TOTAL_AMOUNT = 10_000n;
@@ -130,6 +133,7 @@ describe('create installment purchase against a real database', () => {
   let categoryRepository: CategoryRepository;
   let transactionRepository: TransactionRepository;
   let purchaseService: CreateInstallmentPurchaseService;
+  let recurringService: CreateRecurringTransactionService;
   let generationJob: GenerateRecurringTransactionsJobService;
 
   let authorId: string;
@@ -180,6 +184,7 @@ describe('create installment purchase against a real database', () => {
           useClass: CalculateNextGenerationDateService,
         },
         CreateInstallmentPurchaseService,
+        CreateRecurringTransactionService,
         GenerateRecurringTransactionsJobService,
       ],
     }).compile();
@@ -191,6 +196,7 @@ describe('create installment purchase against a real database', () => {
     categoryRepository = moduleRef.get(CategoryRepository);
     transactionRepository = moduleRef.get(TransactionRepository);
     purchaseService = moduleRef.get(CreateInstallmentPurchaseService);
+    recurringService = moduleRef.get(CreateRecurringTransactionService);
     generationJob = moduleRef.get(GenerateRecurringTransactionsJobService);
   });
 
@@ -296,6 +302,127 @@ describe('create installment purchase against a real database', () => {
     return account.balance;
   }
 
+  it('persists the rule and today transaction with the balance effect', async () => {
+    const seed = await seedWorkspace();
+    dateProvider.fixedNow = new Date('2026-10-24T12:00:00Z');
+    const result = await recurringService.executeDetailed({
+      ...seed,
+      sub: authorId,
+      title: 'Conta fixa',
+      amount: 1000n,
+      type: TransactionType.EXPENSE,
+      frequency: RecurrenceFrequency.MONTHLY,
+      interval: 1,
+      startDate: '2026-11-24',
+      firstOccurrenceDate: '2026-10-24',
+    });
+    expect(result.isRight()).toBe(true);
+    expect(await plansOf(seed.workspaceId)).toHaveLength(1);
+    expect(await transactionsOf(seed.workspaceId)).toHaveLength(1);
+    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE - 1000n);
+  });
+
+  it('rolls back the rule and balance when the transaction insert fails', async () => {
+    const seed = await seedWorkspace();
+    dateProvider.fixedNow = new Date('2026-10-24T12:00:00Z');
+    await expect(
+      recurringService.executeDetailed({
+        ...seed,
+        sub: randomUUID(),
+        title: 'Conta fixa',
+        amount: 1000n,
+        type: TransactionType.EXPENSE,
+        frequency: RecurrenceFrequency.MONTHLY,
+        interval: 1,
+        startDate: '2026-11-24',
+        firstOccurrenceDate: '2026-10-24',
+      }),
+    ).rejects.toThrow();
+    expect(await plansOf(seed.workspaceId)).toHaveLength(0);
+    expect(await transactionsOf(seed.workspaceId)).toHaveLength(0);
+    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE);
+  });
+
+  it('rejects a repeated creation without writing a second rule or transaction', async () => {
+    const seed = await seedWorkspace();
+    dateProvider.fixedNow = new Date('2026-10-24T12:00:00Z');
+    const request = {
+      ...seed,
+      sub: authorId,
+      idempotencyKey: 'same-key',
+      title: 'Conta fixa',
+      amount: 1000n,
+      type: TransactionType.EXPENSE,
+      frequency: RecurrenceFrequency.MONTHLY,
+      interval: 1,
+      startDate: '2026-11-24',
+      firstOccurrenceDate: '2026-10-24',
+    };
+    const results = await Promise.all([
+      recurringService.executeDetailed(request),
+      recurringService.executeDetailed(request),
+    ]);
+    expect(results.filter((result) => result.isRight())).toHaveLength(1);
+    expect(results.filter((result) => result.isLeft())).toHaveLength(1);
+    expect(await plansOf(seed.workspaceId)).toHaveLength(1);
+    expect(await transactionsOf(seed.workspaceId)).toHaveLength(1);
+    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE - 1000n);
+  });
+
+  it('uses the workspace day when the account timezone differs', async () => {
+    const seed = await seedWorkspace(SAO_PAULO_TIMEZONE);
+    dateProvider.fixedNow = PINNED_NOW;
+    const result = await recurringService.executeDetailed({
+      ...seed,
+      sub: authorId,
+      idempotencyKey: 'timezone-key',
+      title: 'Conta fixa',
+      amount: 1000n,
+      type: TransactionType.EXPENSE,
+      frequency: RecurrenceFrequency.MONTHLY,
+      interval: 1,
+      startDate: '2026-11-24',
+      firstOccurrenceDate: '2026-10-24',
+    });
+    expect(result.isRight()).toBe(true);
+    const transactions = await transactionsOf(seed.workspaceId);
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0].date).toEqual(new Date('2026-10-24T00:00:00Z'));
+    expect(transactions[0].status).toBe(TransactionStatus.COMPLETED);
+    expect(await balanceOf(seed.accountId)).toBe(OPENING_BALANCE - 1000n);
+  });
+
+  it('audits rules whose stored dates differ between account and workspace', async () => {
+    const audit = readFileSync(
+      resolve(
+        MIGRATIONS_FOLDER,
+        'pre-checks/workspace_timezone_mismatch.audit.sql',
+      ),
+      'utf8',
+    );
+    const [before] = await queryClient.unsafe(audit);
+    const seed = await seedWorkspace(SAO_PAULO_TIMEZONE);
+    dateProvider.fixedNow = new Date('2026-10-24T12:00:00Z');
+    await recurringService.executeDetailed({
+      ...seed,
+      sub: authorId,
+      title: 'Conta fixa',
+      amount: 1000n,
+      type: TransactionType.EXPENSE,
+      frequency: RecurrenceFrequency.MONTHLY,
+      interval: 1,
+      startDate: '2026-11-24',
+      firstOccurrenceDate: '2026-10-24',
+    });
+    const [row] = await queryClient.unsafe(audit);
+    expect(Number(row.accounts_with_different_timezones)).toBe(
+      Number(before.accounts_with_different_timezones) + 1,
+    );
+    expect(Number(row.rules_with_different_start_days)).toBe(
+      Number(before.rules_with_different_start_days) + 1,
+    );
+  });
+
   it('completes the first installment today and moves the balance once', async () => {
     dateProvider.fixedNow = PINNED_NOW;
     const seed = await seedWorkspace();
@@ -321,9 +448,10 @@ describe('create installment purchase against a real database', () => {
 
   it.each([
     ['2026-10-23', TransactionStatus.COMPLETED],
-    ['2026-10-24', TransactionStatus.PENDING],
+    ['2026-10-24', TransactionStatus.COMPLETED],
+    ['2026-10-25', TransactionStatus.PENDING],
   ])(
-    'uses the account timezone to decide the first installment status: purchase on %s',
+    'uses the workspace timezone to decide the first installment status: purchase on %s',
     async (purchaseDate, expectedStatus) => {
       dateProvider.fixedNow = PINNED_NOW;
       const seed = await seedWorkspace(SAO_PAULO_TIMEZONE);

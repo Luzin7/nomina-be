@@ -176,7 +176,7 @@ describe('recurring generation against a real postgres', () => {
     expect(await generatedDays(ruleId)).toEqual(parcelDays);
   });
 
-  it('generates six parcel days in the account timezone for an Auckland plan', async () => {
+  it('generates six parcel days in the workspace timezone for an Auckland plan', async () => {
     const AUCKLAND = 'Pacific/Auckland';
     const parcelDays = [
       '2026-01-15',
@@ -196,7 +196,7 @@ describe('recurring generation against a real postgres', () => {
           startDate: dateProvider.startOfDay('2026-01-15', AUCKLAND),
         },
       ],
-      { accountTimezone: AUCKLAND },
+      { accountTimezone: AUCKLAND, workspaceTimezone: AUCKLAND },
     );
 
     dateProvider.setNow('2026-08-20T12:00:00.000Z');
@@ -208,7 +208,7 @@ describe('recurring generation against a real postgres', () => {
     expect(await generatedDays(ruleId, AUCKLAND)).toEqual(parcelDays);
   });
 
-  it('generates on the account timezone when the workspace timezone differs', async () => {
+  it('generates on the workspace timezone when the account timezone differs', async () => {
     const AUCKLAND = 'Pacific/Auckland';
     const {
       ruleIds: [ruleId],
@@ -220,7 +220,7 @@ describe('recurring generation against a real postgres', () => {
           startDate: dateProvider.startOfDay('2026-01-15', AUCKLAND),
         },
       ],
-      { accountTimezone: AUCKLAND, workspaceTimezone: DEFAULT_TIMEZONE },
+      { accountTimezone: DEFAULT_TIMEZONE, workspaceTimezone: AUCKLAND },
     );
 
     dateProvider.setNow('2026-08-20T12:00:00.000Z');
@@ -233,14 +233,6 @@ describe('recurring generation against a real postgres', () => {
       '2026-04-15',
       '2026-05-15',
       '2026-06-15',
-    ]);
-    expect(await generatedDays(ruleId, DEFAULT_TIMEZONE)).toEqual([
-      '2026-01-14',
-      '2026-02-14',
-      '2026-03-14',
-      '2026-04-14',
-      '2026-05-14',
-      '2026-06-14',
     ]);
   });
 });

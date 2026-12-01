@@ -210,12 +210,12 @@ export class RecurringTransactionRepositoryImplementation implements RecurringTr
     const recurrings = await this.drizzle.db
       .select({
         recurring: schema.recurringTransactions,
-        timezone: schema.accounts.timezone,
+        timezone: schema.workspaces.timezone,
       })
       .from(schema.recurringTransactions)
       .innerJoin(
-        schema.accounts,
-        eq(schema.accounts.id, schema.recurringTransactions.accountId),
+        schema.workspaces,
+        eq(schema.workspaces.id, schema.recurringTransactions.workspaceId),
       )
       .where(
         and(
@@ -243,12 +243,12 @@ export class RecurringTransactionRepositoryImplementation implements RecurringTr
     const recurrings = await this.drizzle.db
       .select({
         recurring: schema.recurringTransactions,
-        timezone: schema.accounts.timezone,
+        timezone: schema.workspaces.timezone,
       })
       .from(schema.recurringTransactions)
       .innerJoin(
-        schema.accounts,
-        eq(schema.accounts.id, schema.recurringTransactions.accountId),
+        schema.workspaces,
+        eq(schema.workspaces.id, schema.recurringTransactions.workspaceId),
       )
       .where(
         and(
@@ -320,9 +320,9 @@ export class RecurringTransactionRepositoryImplementation implements RecurringTr
     now,
   }: FindSummaryRulesQuery): Promise<RecurringSummaryRule[]> {
     const rule = schema.recurringTransactions;
-    const accountTimezone = schema.accounts.timezone;
+    const workspaceTimezone = schema.workspaces.timezone;
     const nowInstant = sql`${now.toISOString()}::timestamptz`;
-    const today = localDayIn(nowInstant, accountTimezone);
+    const today = localDayIn(nowInstant, workspaceTimezone);
 
     const rows = await this.drizzle.db
       .select({
@@ -336,18 +336,18 @@ export class RecurringTransactionRepositoryImplementation implements RecurringTr
         startDate: rule.startDate,
         endDate: rule.endDate,
         active: rule.active,
-        timezone: accountTimezone,
+        timezone: workspaceTimezone,
         exhausted: sql<boolean>`(
-          (${rule.endDate} IS NOT NULL AND ${localDayIn(instantOf(rule.endDate), accountTimezone)} < ${today})
+          (${rule.endDate} IS NOT NULL AND ${localDayIn(instantOf(rule.endDate), workspaceTimezone)} < ${today})
           OR (
             ${rule.endDate} IS NULL
             AND ${rule.installmentCount} IS NOT NULL
-            AND ${installmentPlanExhaustedAt(nowInstant, accountTimezone)}
+            AND ${installmentPlanExhaustedAt(nowInstant, workspaceTimezone)}
           )
         )`,
       })
       .from(rule)
-      .innerJoin(schema.accounts, eq(schema.accounts.id, rule.accountId))
+      .innerJoin(schema.workspaces, eq(schema.workspaces.id, rule.workspaceId))
       .where(
         and(
           eq(rule.workspaceId, workspaceId),

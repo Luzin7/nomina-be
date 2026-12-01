@@ -62,6 +62,7 @@ describe('DeleteRecurringTransactionService', () => {
       accountRepository,
       dateProvider,
       cacheProvider,
+      { execute: jest.fn().mockResolvedValue('UTC') } as never,
     );
   });
 
@@ -79,19 +80,16 @@ describe('DeleteRecurringTransactionService', () => {
       );
     });
 
-    it('should delete the rule with the account-local start of today', async () => {
+    it('deletes future occurrences using the workspace day', async () => {
       await service.execute(request);
 
       expect(accountRepository.findById).toHaveBeenCalledWith('acc-1');
-      expect(dateProvider.startOfDay).toHaveBeenCalledWith(
-        now,
-        'America/Sao_Paulo',
-      );
+      expect(dateProvider.startOfDay).toHaveBeenCalledWith(now, 'UTC');
       expect(
         recurringRepository.deleteWithFuturePendingOccurrences,
       ).toHaveBeenCalledWith('rec-1', {
         workspaceId: 'ws-1',
-        timezone: 'America/Sao_Paulo',
+        timezone: 'UTC',
         todayStart,
       });
     });

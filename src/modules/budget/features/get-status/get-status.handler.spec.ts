@@ -1456,6 +1456,7 @@ describe('GetBudgetStatusService', () => {
       } as unknown as jest.Mocked<CardCycleRepository>,
       dateProvider,
       new InMemoryCacheProvider(),
+      { execute: jest.fn().mockResolvedValue('America/Sao_Paulo') } as never,
     );
     const saved = await saveCardCycleBudget.execute({
       workspaceId: 'ws-1',

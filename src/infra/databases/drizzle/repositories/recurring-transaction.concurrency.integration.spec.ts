@@ -73,12 +73,17 @@ describe('recurring summary exhaustion against a real postgres', () => {
 
   async function seedRules(
     rows: Partial<RecurringRow>[],
-    { timezone = DEFAULT_TIMEZONE }: { timezone?: string } = {},
+    {
+      timezone = DEFAULT_TIMEZONE,
+      workspaceTimezone = timezone,
+    }: { timezone?: string; workspaceTimezone?: string } = {},
   ) {
     const workspaceId = randomUUID();
     const accountId = randomUUID();
     const categoryId = randomUUID();
-    await db.insert(schema.workspaces).values({ id: workspaceId, name: 'WS' });
+    await db
+      .insert(schema.workspaces)
+      .values({ id: workspaceId, name: 'WS', timezone: workspaceTimezone });
     await db.insert(schema.accounts).values({
       id: accountId,
       workspaceId,
@@ -158,7 +163,7 @@ describe('recurring summary exhaustion against a real postgres', () => {
     );
   });
 
-  it('should schedule the last parcel day in the account timezone', async () => {
+  it('schedules the last parcel day in the workspace timezone', async () => {
     const { workspaceId } = await seedRules(
       [
         {
@@ -167,7 +172,7 @@ describe('recurring summary exhaustion against a real postgres', () => {
           startDate: localMidnight('2026-03-01', LISBON),
         },
       ],
-      { timezone: LISBON },
+      { timezone: DEFAULT_TIMEZONE, workspaceTimezone: LISBON },
     );
 
     expect(await isExhausted(workspaceId, '2026-04-28', LISBON)).toBe(false);

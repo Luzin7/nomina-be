@@ -396,6 +396,7 @@ describe('recurring transaction delete and generation overlap', () => {
       } as unknown as AccountRepository,
       dateProvider,
       cache,
+      { execute: jest.fn().mockResolvedValue(TIMEZONE) } as never,
     );
     let generationConnection: ReservedConnection | null = null;
 

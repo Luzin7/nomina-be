@@ -18,17 +18,24 @@ export type CardInvoiceTotals = InvoiceStatementTotals & {
   pendingCharges: bigint;
 };
 
-export const cardInvoiceWindowOf = (
-  card: CreditCard,
-  calendar: InvoiceCalendar,
-  key: InvoiceKey,
-  today: PlainDate,
-): CardInvoiceWindow => {
+export const cardInvoiceWindowOf = ({
+  card,
+  calendar,
+  key,
+  today,
+  timezone,
+}: {
+  card: CreditCard;
+  calendar: InvoiceCalendar;
+  key: InvoiceKey;
+  today: PlainDate;
+  timezone: string;
+}): CardInvoiceWindow => {
   const { periodStart, periodEnd } = calendar.bounds(key);
 
   return {
     accountId: card.id,
-    timezone: card.timezone,
+    timezone,
     periodStart,
     periodEnd,
     today,
