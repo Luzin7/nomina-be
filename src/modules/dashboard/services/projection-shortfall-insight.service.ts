@@ -20,14 +20,14 @@ export class ProjectionShortfallInsightService {
     if (result.isLeft()) throw result.value;
 
     const shortfall = result.value.projection.months.find(
-      (month) => month.status !== 'insufficient' && month.shortfallCents > 0,
+      (month) => month.status !== 'insufficient' && month.endBalanceCents < 0,
     );
     if (!shortfall) return null;
 
     return {
       code: 'PROJECTION_SHORTFALL',
       severity: 'medium',
-      args: { monthKey: shortfall.key, amount: shortfall.shortfallCents },
+      args: { monthKey: shortfall.key, amount: -shortfall.endBalanceCents },
       href: `/projections?month=${shortfall.key}`,
     };
   }

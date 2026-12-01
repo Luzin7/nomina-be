@@ -1131,7 +1131,11 @@ describe('GetAvailableToSpendService', () => {
           shortfallCents: 9_999,
         }),
         makeHorizonMonth({ key: '2026-12' }),
-        makeHorizonMonth({ key: '2027-01', shortfallCents: 4_500 }),
+        makeHorizonMonth({
+          key: '2027-01',
+          shortfallCents: 4_500,
+          endBalanceCents: -4_500,
+        }),
       );
 
       const response = await run();
@@ -1392,7 +1396,9 @@ describe('GetAvailableToSpendService', () => {
       );
       givenAccounts(dueIn(2));
       givenInvoice();
-      givenHorizon(makeHorizonMonth({ shortfallCents: 100 }));
+      givenHorizon(
+        makeHorizonMonth({ shortfallCents: 100, endBalanceCents: -100 }),
+      );
 
       const response = await run();
 
@@ -1422,7 +1428,9 @@ describe('GetAvailableToSpendService', () => {
           givenInvoice();
         }
         if (projection) {
-          givenHorizon(makeHorizonMonth({ shortfallCents: 100 }));
+          givenHorizon(
+            makeHorizonMonth({ shortfallCents: 100, endBalanceCents: -100 }),
+          );
         }
 
         const response = await run();
