@@ -2,7 +2,11 @@ import { AccountType, isValidDueDay } from '@constants/enums';
 import { CreditCard } from '@modules/account/entities/CreditCardAccount';
 import type { AnyAccount } from '@modules/account/entities/types';
 import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
-import { cardInvoiceWindowOf } from '@modules/account/valueObjects/CardInvoiceWindow';
+import {
+  cardInvoiceWindowOf,
+  type CardInvoiceTotals,
+  type CardInvoiceWindow,
+} from '@modules/account/valueObjects/CardInvoiceWindow';
 import { InvoiceCalendar } from '@modules/account/valueObjects/InvoiceCalendar';
 import { buildInvoiceStatementFromTotals } from '@modules/account/valueObjects/InvoiceStatement';
 import { Injectable } from '@nestjs/common';
@@ -35,6 +39,24 @@ const add = (
   amount: number,
 ): void => {
   map[key] = (map[key] ?? 0) + amount;
+};
+
+const addBill = (
+  bills: Record<string, PlainExpense[]>,
+  key: string,
+  bill: PlainExpense,
+): void => {
+  const current = bills[key] ?? [];
+  current.push(bill);
+  bills[key] = current;
+};
+
+type CardAllocation = {
+  card: CreditCard;
+  input: Pick<Input, 'months' | 'timezone' | 'recurringRules'>;
+  windows: CardInvoiceWindow[];
+  totals: CardInvoiceTotals[];
+  result: ProjectedCardInvoices;
 };
 
 const usesCash = (card: CreditCard, accounts: AnyAccount[]): boolean => {
@@ -99,70 +121,98 @@ export class ProjectCardInvoicesService {
       });
     });
     const totals = await this.invoices.findTotals(workspaceId, windows);
-    for (let cardIndex = 0; cardIndex < cards.length; cardIndex++) {
-      let previous = 0n;
-      let previousCombined = 0n;
-      let cumulativePending = 0n;
-      let cumulativeRecurring = 0n;
-      const cardRecurring: Record<string, number> = {};
-      this.addRecurring({
-        card: cards[cardIndex],
-        months,
-        timezone,
-        recurringRules,
-        due: cardRecurring,
-        bills: due.bills,
+    cards.forEach((card, cardIndex) => {
+      const start = cardIndex * months.length;
+      this.allocateCard({
+        card,
+        input: { months, timezone, recurringRules },
+        windows: windows.slice(start, start + months.length),
+        totals: totals.slice(start, start + months.length),
+        result: due,
       });
-      for (let monthIndex = 0; monthIndex < months.length; monthIndex++) {
-        const invoice = totals[cardIndex * months.length + monthIndex];
-        const statement = buildInvoiceStatementFromTotals(invoice);
-        const remaining = statement.remaining;
-        const increment = remaining > previous ? remaining - previous : 0n;
-        const key = months[monthIndex].key;
-        add(due.posted, key, Number(increment));
-        add(due.pending, key, Number(invoice.pendingCharges));
-        for (const detail of invoice.expenseDetails ?? []) {
-          if (
-            detail.date <
-            windows[cardIndex * months.length + monthIndex].periodStart
-          )
-            continue;
-          if (
-            detail.date.slice(0, 7) === key &&
-            !detail.recurring &&
-            !detail.installment
-          )
-            continue;
-          (due.bills[key] ??= []).push({
-            day: Number(detail.date.slice(8, 10)),
-            categoryId: detail.categoryId,
-            amount: Number(detail.amount),
-            pending: true,
-          });
-        }
-        add(due.recurring, key, cardRecurring[key] ?? 0);
-        cumulativePending += invoice.pendingCharges;
-        cumulativeRecurring += BigInt(cardRecurring[key] ?? 0);
-        const combined =
-          statement.total -
-          invoice.paymentsAfterClosing +
-          cumulativePending +
-          cumulativeRecurring;
-        const combinedDue = combined > 0n ? combined : 0n;
-        add(
-          due.due,
-          key,
-          Number(
-            combinedDue > previousCombined
-              ? combinedDue - previousCombined
-              : 0n,
-          ),
-        );
-        if (combinedDue > previousCombined) previousCombined = combinedDue;
-        if (remaining > previous) previous = remaining;
-      }
-    }
+    });
     return due;
+  }
+
+  private allocateCard({
+    card,
+    input,
+    windows,
+    totals,
+    result,
+  }: CardAllocation): void {
+    let previous = 0n;
+    let previousCombined = 0n;
+    let cumulativePending = 0n;
+    let cumulativeRecurring = 0n;
+    const cardRecurring: Record<string, number> = {};
+    this.addRecurring({
+      card,
+      ...input,
+      due: cardRecurring,
+      bills: result.bills,
+    });
+    input.months.forEach(({ key }, index) => {
+      const invoice = totals[index];
+      const statement = buildInvoiceStatementFromTotals(invoice);
+      const increment =
+        statement.remaining > previous ? statement.remaining - previous : 0n;
+      add(result.posted, key, Number(increment));
+      add(result.pending, key, Number(invoice.pendingCharges));
+      this.addInvoiceBills({
+        invoice,
+        window: windows[index],
+        key,
+        bills: result.bills,
+      });
+      const recurring = cardRecurring[key] ?? 0;
+      add(result.recurring, key, recurring);
+      cumulativePending += invoice.pendingCharges;
+      cumulativeRecurring += BigInt(recurring);
+      const combined =
+        statement.total -
+        invoice.paymentsAfterClosing +
+        cumulativePending +
+        cumulativeRecurring;
+      const combinedDue = combined > 0n ? combined : 0n;
+      add(
+        result.due,
+        key,
+        Number(
+          combinedDue > previousCombined ? combinedDue - previousCombined : 0n,
+        ),
+      );
+      if (combinedDue > previousCombined) previousCombined = combinedDue;
+      if (statement.remaining > previous) previous = statement.remaining;
+    });
+  }
+
+  private addInvoiceBills({
+    invoice,
+    window,
+    key,
+    bills,
+  }: {
+    invoice: CardInvoiceTotals;
+    window: CardInvoiceWindow;
+    key: string;
+    bills: Record<string, PlainExpense[]>;
+  }): void {
+    for (const detail of invoice.expenseDetails ?? []) {
+      if (detail.date < window.periodStart) continue;
+      if (
+        detail.date.slice(0, 7) === key &&
+        !detail.recurring &&
+        !detail.installment
+      )
+        continue;
+      addBill(bills, key, {
+        day: Number(detail.date.slice(8, 10)),
+        categoryId: detail.categoryId,
+        amount: Number(detail.amount),
+        pending: true,
+      });
+    }
   }
 
   private addRecurring({
@@ -189,7 +239,7 @@ export class ProjectCardInvoicesService {
       timezone,
     );
     const until = this.dateProvider.endOfDay(
-      calendar.bounds(months[months.length - 1].key).periodEnd,
+      calendar.bounds(months.at(-1)!.key).periodEnd,
       timezone,
     );
     const keys = new Set(months.map((month) => month.key));
@@ -218,7 +268,7 @@ export class ProjectCardInvoicesService {
         if (!keys.has(key)) continue;
         add(due, key, rule.amount);
         if (rule.categoryId)
-          (bills[key] ??= []).push({
+          addBill(bills, key, {
             day: Number(this.dateProvider.format(date, 'D', timezone)),
             categoryId: rule.categoryId,
             amount: rule.amount,
