@@ -20,6 +20,13 @@ type TotalsRow = {
   paymentsInPeriod: string;
   paymentsAfterClosing: string;
   pendingCharges: string;
+  expenseDetails: {
+    categoryId: string;
+    amount: string;
+    date: string;
+    recurring: boolean;
+    installment: boolean;
+  }[];
 };
 
 const localDay = localDayIn(instantOf(sql`t.date`), sql`w.timezone`);
@@ -28,20 +35,32 @@ const isCompleted = sql`t.status = ${TransactionStatus.COMPLETED}`;
 const isPending = sql`t.status = ${TransactionStatus.PENDING}`;
 const isPosted = sql`${localDay} <= w.today`;
 const isInPeriod = sql`${localDay} BETWEEN w.period_start AND w.period_end`;
+const isInPendingPeriod = sql`${localDay} BETWEEN w.pending_start AND w.period_end`;
 
 const sumWhere = (condition: SQL): SQL =>
   sql`COALESCE(SUM(t.amount) FILTER (WHERE ${condition}), 0)::text`;
 
 const windowValues = (window: CardInvoiceWindow, idx: number): SQL =>
-  sql`(${idx}::int, ${window.accountId}::text, ${window.periodStart}::date, ${window.periodEnd}::date, ${window.today}::date, ${window.timezone}::text)`;
+  sql`(${idx}::int, ${window.accountId}::text, ${window.periodStart}::date, ${window.periodEnd}::date, ${window.today}::date, ${window.timezone}::text, ${window.pendingStart ?? window.periodStart}::date, ${window.includeDetails ?? false}::boolean)`;
 
-const totalsOf = (row: TotalsRow): CardInvoiceTotals => ({
+const totalsOf = (
+  row: TotalsRow,
+  window: CardInvoiceWindow,
+): CardInvoiceTotals => ({
   chargesBeforePeriod: BigInt(row.chargesBeforePeriod),
   paymentsBeforePeriod: BigInt(row.paymentsBeforePeriod),
   chargesInPeriod: BigInt(row.chargesInPeriod),
   paymentsInPeriod: BigInt(row.paymentsInPeriod),
   paymentsAfterClosing: BigInt(row.paymentsAfterClosing),
   pendingCharges: BigInt(row.pendingCharges),
+  ...(window.includeDetails
+    ? {
+        expenseDetails: row.expenseDetails.map((detail) => ({
+          ...detail,
+          amount: BigInt(detail.amount),
+        })),
+      }
+    : {}),
 });
 
 @Injectable()
@@ -68,8 +87,17 @@ export class CardInvoiceRepositoryImplementation implements CardInvoiceRepositor
         ${sumWhere(sql`${isCompleted} AND NOT ${isPaymentToCard} AND ${isInPeriod} AND ${isPosted}`)} AS "chargesInPeriod",
         ${sumWhere(sql`${isCompleted} AND ${isPaymentToCard} AND ${isInPeriod} AND ${isPosted}`)} AS "paymentsInPeriod",
         ${sumWhere(sql`${isCompleted} AND ${isPaymentToCard} AND ${localDay} > w.period_end AND ${isPosted}`)} AS "paymentsAfterClosing",
-        ${sumWhere(sql`${isPending} AND NOT ${isPaymentToCard} AND ${isInPeriod}`)} AS "pendingCharges"
-      FROM (VALUES ${values}) AS w(idx, account_id, period_start, period_end, today, timezone)
+        ${sumWhere(sql`${isPending} AND NOT ${isPaymentToCard} AND ${isInPendingPeriod}`)} AS "pendingCharges",
+        COALESCE(json_agg(json_build_object(
+          'categoryId', t.category_id, 'amount', t.amount::text,
+          'date', to_char(${localDay}, 'YYYY-MM-DD'),
+          'recurring', t.recurring_transaction_id IS NOT NULL,
+          'installment', t.installment_group_id IS NOT NULL
+        )) FILTER (WHERE w.include_details AND NOT ${isPaymentToCard} AND (
+          (${isCompleted} AND ${isPosted} AND ${isInPeriod})
+          OR (${isPending} AND ${isInPeriod})
+        )), '[]'::json) AS "expenseDetails"
+      FROM (VALUES ${values}) AS w(idx, account_id, period_start, period_end, today, timezone, pending_start, include_details)
       LEFT JOIN transactions t
         ON t.workspace_id = ${workspaceId}
         AND (t.account_id = w.account_id OR t.destination_account_id = w.account_id)
@@ -77,7 +105,7 @@ export class CardInvoiceRepositoryImplementation implements CardInvoiceRepositor
       ORDER BY w.idx
     `);
 
-      return Array.from(rows, totalsOf);
+      return rows.map((row) => totalsOf(row, windows[row.idx]));
     });
   }
 

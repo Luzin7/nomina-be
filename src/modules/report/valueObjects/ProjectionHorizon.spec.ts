@@ -85,6 +85,7 @@ const bundle = (overrides: Partial<HorizonBundle> = {}): HorizonBundle => ({
   timezone: TIMEZONE,
   openingBalanceCents: 100000,
   overdueCashExpenseCents: 0,
+  cardInvoices: { due: {}, posted: {}, pending: {}, recurring: {}, bills: {} },
   ledger,
   recurringRules: [],
   pendingInstallments: [],
@@ -108,6 +109,64 @@ const withExtraExpenseOnMonthThree = (): HorizonBundle => ({
 });
 
 describe('projectHorizon', () => {
+  it('does not predict a fixed bill again when a pending card invoice already contains it', () => {
+    const history = ['2026-07', '2026-08', '2026-09'].map((key) => ({
+      key,
+      totalIncome: 0,
+      totalExpense: 10400,
+      pending: { totalIncome: 0, totalExpense: 0 },
+      completedCount: 5,
+      plainExpenses: [
+        { day: 10, categoryId: 'bill', amount: 10000, pending: false },
+        ...[1, 2, 3, 4].map((day) => ({
+          day,
+          categoryId: `${key}-${day}`,
+          amount: 100,
+          pending: false,
+        })),
+      ],
+    }));
+    const result = projectHorizon(
+      bundle({
+        ledger: history,
+        cardInvoices: {
+          due: { '2026-10': 10000 },
+          posted: {},
+          pending: { '2026-10': 10000 },
+          recurring: {},
+          bills: {
+            '2026-10': [
+              { day: 10, categoryId: 'bill', amount: 10000, pending: true },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(result.months[0].sources.fixedBillsDueCents).toBe(0);
+  });
+  it('deducts posted card invoices once in their due months', () => {
+    const result = projectHorizon(
+      bundle({
+        ledger: [],
+        cardInvoices: {
+          due: { '2026-10': 10000, '2026-11': 5000 },
+          posted: { '2026-10': 10000, '2026-11': 5000 },
+          pending: {},
+          recurring: {},
+          bills: {},
+        },
+      }),
+    );
+
+    expect(
+      result.months.slice(0, 2).map((month) => month.endBalanceCents),
+    ).toEqual([90000, 85000]);
+    expect(result.months[0].sources.cardInvoicesDueCents).toBe(10000);
+    expect(result.months[1].outflowCents).toBe(5000);
+    expect(result.months[1].netCents).toBe(-5000);
+    expect(result.months[1].status).toBe('ok');
+  });
   it('includes overdue pending expenses in the current projected balance', () => {
     const result = projectHorizon(
       bundle({

@@ -25,6 +25,9 @@ export type LedgerMonth = {
   totalIncome: number;
   totalExpense: number;
   pending: PeriodTotals;
+  pendingCardExpense?: number;
+  completedCardExpense?: number;
+  completedCardPayment?: number;
   plainExpenses: PlainExpense[];
   completedCount: number;
 };
