@@ -345,6 +345,82 @@ describe('balance evolution net worth series', () => {
       expect(dailyNetWorth).toEqual(EXPECTED_DAILY_NET_WORTH);
     });
 
+    it('shows an account balance adjustment only from its date onward', async () => {
+      const seeded = await seedWorkspace(timezone);
+      const adjustmentId = randomUUID();
+      const outcome = await accountRepository.adjustBalance({
+        id: adjustmentId,
+        accountId: seeded.checkingId,
+        workspaceId: seeded.workspaceId,
+        actorId: authorId,
+        expectedBalanceCents: 100000,
+        targetBalanceCents: 125000,
+      });
+      expect(outcome.status).toBe('applied');
+      await drizzleService.db.execute(
+        sql`UPDATE balance_adjustments SET created_at = ${'2026-10-20T15:00:00Z'}::timestamptz WHERE id = ${adjustmentId}`,
+      );
+      const result = await balanceEvolutionService.execute({
+        workspaceId: seeded.workspaceId,
+        sub: authorId,
+        period: '7d',
+      });
+      if (result.isLeft()) throw result.value;
+      expect(
+        result.value.evolution.find((day) => day.date === '2026-10-19')
+          ?.balance,
+      ).toBe(1000);
+      expect(
+        result.value.evolution.find((day) => day.date === '2026-10-20')
+          ?.balance,
+      ).toBe(1250);
+      expect(
+        result.value.netWorth.find((day) => day.date === '2026-10-19')?.balance,
+      ).toBe(1300);
+      expect(
+        result.value.netWorth.find((day) => day.date === '2026-10-20')?.balance,
+      ).toBe(1550);
+    });
+
+    it('dates investment reductions in the workspace timezone without reporting expenses', async () => {
+      const seeded = await seedWorkspace(timezone);
+      const adjustmentId = randomUUID();
+      const outcome = await accountRepository.adjustBalance({
+        id: adjustmentId,
+        accountId: seeded.investmentId,
+        workspaceId: seeded.workspaceId,
+        actorId: authorId,
+        expectedBalanceCents: 50000,
+        targetBalanceCents: 40000,
+      });
+      expect(outcome.status).toBe('applied');
+      await drizzleService.db.execute(
+        sql`UPDATE balance_adjustments SET created_at = ${'2026-10-20T01:00:00Z'}::timestamptz WHERE id = ${adjustmentId}`,
+      );
+      const result = await balanceEvolutionService.execute({
+        workspaceId: seeded.workspaceId,
+        sub: authorId,
+        period: '7d',
+      });
+      if (result.isLeft()) throw result.value;
+      const adjustmentDay = timezone === 'UTC' ? '2026-10-20' : '2026-10-19';
+      const day = result.value.investments.find(
+        (item) => item.date === adjustmentDay,
+      );
+      expect(day).toMatchObject({
+        balance: 400,
+        income: 0,
+        expense: 0,
+        adjustment: -100,
+      });
+      expect(
+        result.value.investments.find((item) => item.date === '2026-10-18')
+          ?.balance,
+      ).toBe(500);
+      expect(result.value.evolution.at(-1)?.balance).toBe(1000);
+      expect(result.value.netWorth.at(-1)?.balance).toBe(1200);
+    });
+
     it('ends on the month-summary net worth', async () => {
       const seeded = await seedWorkspace(timezone);
       await seedActivity(seeded);
