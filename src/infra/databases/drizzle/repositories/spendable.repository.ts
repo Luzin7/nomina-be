@@ -15,7 +15,12 @@ import {
 import { Injectable } from '@nestjs/common';
 import { SQL, and, eq, inArray, sql } from 'drizzle-orm';
 import * as schema from '../schema';
-import { epochMsInUtc, epochMsToDate, withinLocalDays } from '../sql-helpers';
+import {
+  epochMsInUtc,
+  epochMsToDate,
+  upToLocalDay,
+  withinLocalDays,
+} from '../sql-helpers';
 
 const CASH_ACCOUNT_TYPES = [AccountType.CHECKING, AccountType.CASH];
 const INCOME_OR_EXPENSE = [TransactionType.INCOME, TransactionType.EXPENSE];
@@ -86,8 +91,7 @@ export class SpendableRepositoryImplementation implements SpendableRepository {
           WHERE t.workspace_id = ${input.workspaceId}
             AND t.type = ${TransactionType.EXPENSE}
             AND t.status = ${TransactionStatus.PENDING}
-            AND ${withinLocalDays(sql`t.date`, {
-              start: input.startDate,
+            AND ${upToLocalDay(sql`t.date`, {
               end: input.endDate,
               timezone: input.timezone,
             })}
