@@ -136,7 +136,7 @@ export class GetAvailableToSpendService implements Service<
       cache: this.cache,
       key: buildCacheKey({
         route: 'dashboard:available-to-spend',
-        version: 'v10',
+        version: 'v11',
         workspaceId,
         generations: { ledger, goal, category },
         parts: [today, cycle ?? 'unset'],
