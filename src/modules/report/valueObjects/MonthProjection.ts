@@ -1,4 +1,4 @@
-import { RecurrenceFrequency } from '@constants/enums';
+import { isValidDueDay, RecurrenceFrequency } from '@constants/enums';
 import {
   detectFixedBills,
   FixedBill,
@@ -21,6 +21,9 @@ import { RecurrenceRule, walkOccurrences } from '@utils/recurrenceWalk';
 
 export type RecurringRuleSnapshot = RecurrenceRule & {
   id: string;
+  accountId?: string;
+  accountType?: string;
+  cardDueDay?: number | null;
   timezone: string;
   type: 'INCOME' | 'EXPENSE';
   categoryId: string | null;
@@ -37,6 +40,9 @@ export type MonthProjectionInput = {
   recurringRules: RecurringRuleSnapshot[];
   nextOccurrence: (date: Date, rule: RecurringRuleSnapshot) => Date;
   overdueCashExpenseCents?: number;
+  scheduledExpenseAdjustmentCents?: number;
+  excludeCardRecurring?: boolean;
+  cardInvoiceExpenses?: PlainExpense[];
 };
 
 export type MonthProjection = {
@@ -215,11 +221,18 @@ export const sumNotYetGeneratedOccurrences = (
   input: Pick<
     MonthProjectionInput,
     'month' | 'recurringRules' | 'nextOccurrence'
-  >,
+  > & { excludeCardRecurring?: boolean },
 ): PeriodTotals => {
   const totals: PeriodTotals = { totalIncome: 0, totalExpense: 0 };
 
   for (const rule of input.recurringRules) {
+    if (
+      input.excludeCardRecurring &&
+      rule.accountType === 'CREDIT_CARD' &&
+      rule.type === 'EXPENSE' &&
+      isValidDueDay(rule.cardDueDay)
+    )
+      continue;
     const amount = sumRuleOccurrences(rule, input.month, input.nextOccurrence);
     if (rule.type === 'INCOME') totals.totalIncome += amount;
     if (rule.type === 'EXPENSE') totals.totalExpense += amount;
@@ -241,9 +254,15 @@ export const projectMonthEnd = (
   const pending = currentLedger?.pending ?? NO_TOTALS;
   const scheduled = {
     ...pending,
-    totalExpense: pending.totalExpense + (input.overdueCashExpenseCents ?? 0),
+    totalExpense:
+      pending.totalExpense +
+      (input.overdueCashExpenseCents ?? 0) +
+      (input.scheduledExpenseAdjustmentCents ?? 0),
   };
-  const currentRows = currentLedger?.plainExpenses ?? [];
+  const currentRows = [
+    ...(currentLedger?.plainExpenses ?? []),
+    ...(input.cardInvoiceExpenses ?? []),
+  ];
   const recurring = sumNotYetGeneratedOccurrences(input);
   const basis = selectBasisMonths(input.ledger, month.key);
   const hasHistory = basis.length >= MIN_BASIS_MONTHS;

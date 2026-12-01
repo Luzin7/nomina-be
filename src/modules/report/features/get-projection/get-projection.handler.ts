@@ -26,6 +26,7 @@ import {
 import { Service } from '@shared/core/contracts/Service';
 import { Either, left, right } from '@shared/core/errors/Either';
 import { GetProjectionRequest } from './get-projection.dto';
+import { ProjectCardInvoicesService } from '@modules/report/services/project-card-invoices.service';
 
 export const DEFAULT_HORIZON_MONTHS = 6;
 const MIN_HORIZON_MONTHS = 1;
@@ -63,6 +64,7 @@ export class GetProjectionService implements Service<Request, Error, Response> {
     private readonly workspaceTimezone: GetWorkspaceTimezoneService,
     private readonly dateProvider: DateProvider,
     private readonly cache: CacheProvider,
+    private readonly cardInvoices: ProjectCardInvoicesService,
   ) {}
 
   async execute({
@@ -89,7 +91,7 @@ export class GetProjectionService implements Service<Request, Error, Response> {
       cache: this.cache,
       key: buildCacheKey({
         route: 'projection',
-        version: 'v4',
+        version: 'v5',
         workspaceId,
         generations: { ledger, goal },
         parts: [horizon, localDay],
@@ -143,6 +145,16 @@ export class GetProjectionService implements Service<Request, Error, Response> {
       timezone,
     );
 
+    const accountsPromise =
+      this.accountRepository.findAllByWorkspaceId(workspaceId);
+    const recurringRulesPromise =
+      this.monthProjectionRepository.findActiveRecurringRules(workspaceId, {
+        start: this.dateProvider.startOfMonth(
+          this.dateProvider.add(currentMonthStart, -1, 'month', timezone),
+          timezone,
+        ),
+        end: lastMonth.end,
+      });
     const [
       accounts,
       ledger,
@@ -150,18 +162,16 @@ export class GetProjectionService implements Service<Request, Error, Response> {
       pendingInstallments,
       budgetSnapshots,
       overdueCashExpenseCents,
+      cardInvoices,
     ] = await Promise.all([
-      this.accountRepository.findAllByWorkspaceId(workspaceId),
+      accountsPromise,
       this.monthProjectionRepository.findMonthLedger({
         workspaceId,
         timezone,
         range: { start: ledgerStart, end: lastMonth.end },
         currentMonthStart,
       }),
-      this.monthProjectionRepository.findActiveRecurringRules(workspaceId, {
-        start: firstMonth.start,
-        end: lastMonth.end,
-      }),
+      recurringRulesPromise,
       this.monthProjectionRepository.findPendingInstallments(workspaceId, {
         start: firstMonth.start,
         end: lastMonth.end,
@@ -179,6 +189,17 @@ export class GetProjectionService implements Service<Request, Error, Response> {
           timezone,
         ),
       }),
+      Promise.all([accountsPromise, recurringRulesPromise]).then(
+        ([accounts, recurringRules]) =>
+          this.cardInvoices.execute({
+            workspaceId,
+            accounts,
+            months: windows,
+            timezone,
+            today: this.dateProvider.format(now, 'YYYY-MM-DD', timezone),
+            recurringRules,
+          }),
+      ),
     ]);
 
     return {
@@ -187,6 +208,7 @@ export class GetProjectionService implements Service<Request, Error, Response> {
       timezone,
       openingBalanceCents: openingBalanceCents(accounts),
       overdueCashExpenseCents,
+      cardInvoices,
       ledger,
       recurringRules,
       pendingInstallments,

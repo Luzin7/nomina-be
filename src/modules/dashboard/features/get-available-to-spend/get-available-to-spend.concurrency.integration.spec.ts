@@ -333,11 +333,15 @@ describe('available to spend without a budget snapshot against a real database',
       const oneCard = await countRead(await seedWithCards(1));
       const fourCardsSeed = await seedWithCards(4);
       const fourCards = await countRead(fourCardsSeed);
+      const invoiceQueries = statements.filter((statement) =>
+        statement.includes('AS "chargesBeforePeriod"'),
+      );
       const hero = await readHero(countedApp, fourCardsSeed);
 
       expect(hero.spendable?.cards).toHaveLength(4);
       expect(oneCard - cardless).toBe(fourCards - cardless);
-      expect(fourCards - cardless).toBeLessThanOrEqual(12);
+      expect(fourCards - cardless).toBeLessThanOrEqual(16);
+      expect(invoiceQueries).toHaveLength(2);
     } finally {
       await countedApp.close();
       await countedClient.end({ timeout: 5 });

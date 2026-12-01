@@ -655,6 +655,9 @@ describe('month projection repository against a real postgres', () => {
 
           expect(snapshot).toEqual({
             id: rule.id,
+            accountId: ws.accountId,
+            accountType: AccountType.CHECKING,
+            cardDueDay: null,
             type: TransactionType.EXPENSE,
             categoryId: rule.categoryId,
             amount: 5_000,

@@ -12,10 +12,21 @@ export type CardInvoiceWindow = {
   periodStart: PlainDate;
   periodEnd: PlainDate;
   today: PlainDate;
+  pendingStart?: PlainDate;
+  includeDetails?: boolean;
+};
+
+export type CardInvoiceExpenseDetail = {
+  categoryId: string;
+  amount: bigint;
+  date: PlainDate;
+  recurring: boolean;
+  installment: boolean;
 };
 
 export type CardInvoiceTotals = InvoiceStatementTotals & {
   pendingCharges: bigint;
+  expenseDetails?: CardInvoiceExpenseDetail[];
 };
 
 export const cardInvoiceWindowOf = ({

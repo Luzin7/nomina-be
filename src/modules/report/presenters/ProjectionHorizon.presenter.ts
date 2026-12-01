@@ -42,6 +42,7 @@ export function toHTTPProjectionHorizon({
         ),
         fixedBillsDue: toDecimal(month.sources.fixedBillsDueCents),
         variableRemaining: toDecimal(month.sources.variableRemainingCents),
+        cardInvoicesDue: toDecimal(month.sources.cardInvoicesDueCents),
       },
       pendingInstallments: month.pendingInstallments.map((installment) => ({
         date: installment.date,

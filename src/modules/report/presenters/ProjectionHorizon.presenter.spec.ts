@@ -18,6 +18,7 @@ const projection: HorizonProjection = {
         recurringNotYetGenerated: { totalIncome: 0, totalExpense: 15000 },
         fixedBillsDueCents: 0,
         variableRemainingCents: 110000,
+        cardInvoicesDueCents: 12345,
       },
       pendingInstallments: [
         {
@@ -52,6 +53,7 @@ const projection: HorizonProjection = {
         recurringNotYetGenerated: { totalIncome: 0, totalExpense: 0 },
         fixedBillsDueCents: 0,
         variableRemainingCents: 0,
+        cardInvoicesDueCents: 0,
       },
       pendingInstallments: [],
       plan: { exists: false },
@@ -86,6 +88,7 @@ describe('toHTTPProjectionHorizon', () => {
         recurringNotYetGenerated: { totalIncome: 0, totalExpense: 150 },
         fixedBillsDue: 0,
         variableRemaining: 1100,
+        cardInvoicesDue: 123.45,
       },
       pendingInstallments: [
         {

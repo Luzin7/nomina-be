@@ -1,4 +1,9 @@
-import { AccountType, RecurrenceFrequency } from '@constants/enums';
+import {
+  AccountType,
+  MAX_DUE_DAY,
+  MIN_DUE_DAY,
+  RecurrenceFrequency,
+} from '@constants/enums';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import {
   epochMsInUtc,
@@ -49,6 +54,9 @@ const INCOME_OR_EXPENSE = ['INCOME', 'EXPENSE'];
 
 type RecurringRuleRow = {
   id: string;
+  accountId: string;
+  accountType: string;
+  cardDueDay: number | null;
   timezone: string;
   type: string;
   categoryId: string | null;
@@ -121,6 +129,35 @@ export class MonthProjectionRepositoryImplementation implements MonthProjectionR
           and(isPending, eq(transactions.type, 'INCOME'))!,
         ),
         pendingExpense: sumWhere(and(isPending, isExpense)!),
+        completedCardPayment: sumWhere(
+          and(
+            isCompleted,
+            eq(transactions.type, 'TRANSFER'),
+            inArray(schema.accounts.type, [
+              AccountType.CHECKING,
+              AccountType.CASH,
+            ]),
+            sql`EXISTS (SELECT 1 FROM accounts card WHERE card.id = ${transactions.destinationAccountId} AND card.workspace_id = ${workspaceId} AND card.type = ${AccountType.CREDIT_CARD} AND card.due_day BETWEEN ${MIN_DUE_DAY} AND ${MAX_DUE_DAY})`,
+          )!,
+        ),
+        completedCardExpense: sumWhere(
+          and(
+            isCompleted,
+            isExpense,
+            eq(schema.accounts.type, AccountType.CREDIT_CARD),
+            gte(schema.accounts.dueDay, MIN_DUE_DAY),
+            lte(schema.accounts.dueDay, MAX_DUE_DAY),
+          )!,
+        ),
+        pendingCardExpense: sumWhere(
+          and(
+            isPending,
+            isExpense,
+            eq(schema.accounts.type, AccountType.CREDIT_CARD),
+            gte(schema.accounts.dueDay, MIN_DUE_DAY),
+            lte(schema.accounts.dueDay, MAX_DUE_DAY),
+          )!,
+        ),
         completedCount: sql<number>`(COUNT(*) FILTER (WHERE ${isCountable}))::int`,
         plainExpenses: sql<PlainExpenseTuple[]>`COALESCE(
           json_agg(
@@ -135,6 +172,10 @@ export class MonthProjectionRepositoryImplementation implements MonthProjectionR
         )`,
       })
       .from(transactions)
+      .innerJoin(
+        schema.accounts,
+        eq(schema.accounts.id, transactions.accountId),
+      )
       .where(
         and(
           eq(transactions.workspaceId, workspaceId),
@@ -153,6 +194,9 @@ export class MonthProjectionRepositoryImplementation implements MonthProjectionR
         totalIncome: row.pendingIncome,
         totalExpense: row.pendingExpense,
       },
+      pendingCardExpense: row.pendingCardExpense,
+      completedCardExpense: row.completedCardExpense,
+      completedCardPayment: row.completedCardPayment,
       completedCount: row.completedCount,
       plainExpenses: row.plainExpenses.map(
         ([day, categoryId, amount, pending]) => ({
@@ -172,6 +216,9 @@ export class MonthProjectionRepositoryImplementation implements MonthProjectionR
     const rows: RecurringRuleRow[] = await this.drizzle.db
       .select({
         id: recurringTransactions.id,
+        accountId: recurringTransactions.accountId,
+        accountType: schema.accounts.type,
+        cardDueDay: schema.accounts.dueDay,
         timezone: schema.workspaces.timezone,
         type: recurringTransactions.type,
         categoryId: recurringTransactions.categoryId,
@@ -216,6 +263,9 @@ export class MonthProjectionRepositoryImplementation implements MonthProjectionR
 
     return rows.map((row) => ({
       id: row.id,
+      accountId: row.accountId,
+      accountType: row.accountType,
+      cardDueDay: row.cardDueDay,
       timezone: row.timezone,
       type: row.type as RecurringRuleSnapshot['type'],
       categoryId: row.categoryId,

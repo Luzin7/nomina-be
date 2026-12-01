@@ -17,6 +17,7 @@ import { FindMonthSummaryService } from './features/get-month-summary/get-month-
 import { GetProjectionController } from './features/get-projection/get-projection.controller';
 import { GetProjectionService } from './features/get-projection/get-projection.handler';
 import { ResolveMonthPlanService } from './services/resolve-month-plan.service';
+import { ProjectCardInvoicesService } from './services/project-card-invoices.service';
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { ResolveMonthPlanService } from './services/resolve-month-plan.service';
     GetProjectionService,
     GetMonthPaceService,
     ResolveMonthPlanService,
+    ProjectCardInvoicesService,
   ],
   exports: [
     FindMonthSummaryService,

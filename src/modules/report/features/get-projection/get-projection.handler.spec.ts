@@ -7,6 +7,7 @@ import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-wor
 import { Logger } from '@nestjs/common';
 import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
 import { GetProjectionService } from './get-projection.handler';
+import { ProjectCardInvoicesService } from '@modules/report/services/project-card-invoices.service';
 
 const NOW = new Date('2026-10-15T12:00:00.000Z');
 
@@ -37,6 +38,17 @@ const buildService = () => {
     workspaceTimezone,
     dateProvider,
     new InMemoryCacheProvider(),
+    {
+      execute: jest
+        .fn()
+        .mockResolvedValue({
+          due: {},
+          posted: {},
+          pending: {},
+          recurring: {},
+          bills: {},
+        }),
+    } as unknown as ProjectCardInvoicesService,
   );
 
   return {
