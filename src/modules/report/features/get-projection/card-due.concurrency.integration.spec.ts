@@ -92,7 +92,7 @@ describe('card invoice cash projection', () => {
   async function projection(workspaceId: string, months = 2) {
     const result = await app
       .get(GetProjectionService)
-      .execute({ workspaceId, sub: 'synthetic', months });
+      .execute({ workspaceId, months });
     if (result.isLeft()) throw result.value;
     return result.value.projection.months;
   }
