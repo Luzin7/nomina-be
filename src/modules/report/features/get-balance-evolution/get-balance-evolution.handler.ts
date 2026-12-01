@@ -55,6 +55,8 @@ type QueryContext = {
   endDate: Date;
 };
 
+type BalanceAdjustment = { date: Date; delta: number };
+
 type BuildDailySummaryParams = {
   opening: OpeningRow[];
   period: PeriodRow[];
@@ -64,9 +66,10 @@ type BuildDailySummaryParams = {
   startDate: Date;
   endDate: Date;
   explicitStartBalance?: number;
+  adjustments?: BalanceAdjustment[];
 };
 
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 
 const destAccount = alias(schema.accounts, 'dest_account');
 const sumAmount = sql<number>`SUM(${schema.transactions.amount})`
@@ -175,7 +178,7 @@ export function calculateNetPeriodEffect(
   return net;
 }
 
-type DailyBucket = { income: number; expense: number };
+type DailyBucket = { income: number; expense: number; adjustment: number };
 
 type BuildDailyBucketsParams = {
   dateProvider: DateProvider;
@@ -198,6 +201,7 @@ function buildDailyBuckets({
     dailyMap.set(dateProvider.format(day, 'YYYY-MM-DD', timezone), {
       income: 0,
       expense: 0,
+      adjustment: 0,
     });
   }
 
@@ -253,7 +257,7 @@ function toDaySummaries(
   const result: DaySummary[] = [];
 
   for (const [dateKey, dayData] of dailyMap.entries()) {
-    accumulatedBalance += dayData.income - dayData.expense;
+    accumulatedBalance += dayData.income - dayData.expense + dayData.adjustment;
 
     result.push({
       date: dateKey,
@@ -275,6 +279,7 @@ export function buildDailySummary({
   startDate,
   endDate,
   explicitStartBalance,
+  adjustments = [],
 }: BuildDailySummaryParams): DaySummary[] {
   const dailyMap = buildDailyBuckets({
     dateProvider,
@@ -283,6 +288,12 @@ export function buildDailySummary({
     endDate,
   });
   accumulatePeriod({ dailyMap, period, resolve, dateProvider, timezone });
+  for (const adjustment of adjustments) {
+    const day = dailyMap.get(
+      dateProvider.format(adjustment.date, 'YYYY-MM-DD', timezone),
+    );
+    if (day) day.adjustment += adjustment.delta;
+  }
   const startBalance =
     explicitStartBalance ?? applyOpeningBalance(opening, resolve);
 
@@ -304,9 +315,13 @@ export function buildNetWorthEvolution({
     resolve: resolveNetWorthType,
     explicitStartBalance:
       currentNetWorth -
-      calculateNetPeriodEffect(params.period, resolveNetWorthType),
+      calculateNetPeriodEffect(params.period, resolveNetWorthType) -
+      sumAdjustments(params.adjustments),
   });
 }
+
+const sumAdjustments = (adjustments: BalanceAdjustment[] = []): number =>
+  adjustments.reduce((sum, adjustment) => sum + adjustment.delta, 0);
 
 @Injectable()
 export class BalanceEvolutionService {
@@ -362,6 +377,7 @@ export class BalanceEvolutionService {
       totalGeneralBalance,
       netWorthPeriod,
       currentNetWorth,
+      adjustments,
     ] = await Promise.all([
       this.queryPeriod(context, generalFilter),
       this.queryPeriod(context, investmentFilter),
@@ -369,11 +385,27 @@ export class BalanceEvolutionService {
       this.queryTotalGeneralBalance(workspaceId),
       this.queryPeriod(context, netWorthFilter),
       this.queryCurrentNetWorth(workspaceId),
+      this.queryAdjustments(context),
     ]);
+
+    const generalAdjustments = adjustments.filter(
+      (row) =>
+        row.accountType === AccountType.CHECKING ||
+        row.accountType === AccountType.CASH,
+    );
+    const investmentAdjustments = adjustments.filter(
+      (row) => row.accountType === AccountType.INVESTMENT,
+    );
+    const netWorthAdjustments = adjustments.map((row) => ({
+      ...row,
+      delta:
+        row.accountType === AccountType.CREDIT_CARD ? -row.delta : row.delta,
+    }));
 
     const evolution = buildDailySummary({
       opening: [],
       period: generalPeriod,
+      adjustments: generalAdjustments,
       resolve: resolveGeneralType,
       dateProvider: this.dateProvider,
       timezone,
@@ -381,12 +413,14 @@ export class BalanceEvolutionService {
       endDate,
       explicitStartBalance:
         totalGeneralBalance -
-        calculateNetPeriodEffect(generalPeriod, resolveGeneralType),
+        calculateNetPeriodEffect(generalPeriod, resolveGeneralType) -
+        sumAdjustments(generalAdjustments),
     });
 
     const investments = buildDailySummary({
       opening: [],
       period: investmentPeriod,
+      adjustments: investmentAdjustments,
       resolve: resolveInvestmentType,
       dateProvider: this.dateProvider,
       timezone,
@@ -394,11 +428,13 @@ export class BalanceEvolutionService {
       endDate,
       explicitStartBalance:
         totalInvestedResult -
-        calculateNetPeriodEffect(investmentPeriod, resolveInvestmentType),
+        calculateNetPeriodEffect(investmentPeriod, resolveInvestmentType) -
+        sumAdjustments(investmentAdjustments),
     });
 
     const netWorth = buildNetWorthEvolution({
       period: netWorthPeriod,
+      adjustments: netWorthAdjustments,
       currentNetWorth,
       dateProvider: this.dateProvider,
       timezone,
@@ -446,6 +482,28 @@ export class BalanceEvolutionService {
         ),
       )
       .groupBy(schema.transactions.date, ...groupByFields);
+  }
+
+  private async queryAdjustments(context: QueryContext) {
+    return this.drizzle.db
+      .select({
+        date: schema.balanceAdjustments.createdAt,
+        delta: schema.balanceAdjustments.deltaCents,
+        accountType: schema.accounts.type,
+      })
+      .from(schema.balanceAdjustments)
+      .innerJoin(
+        schema.accounts,
+        eq(schema.balanceAdjustments.accountId, schema.accounts.id),
+      )
+      .where(
+        and(
+          eq(schema.balanceAdjustments.workspaceId, context.workspaceId),
+          eq(schema.accounts.workspaceId, context.workspaceId),
+          gte(schema.balanceAdjustments.createdAt, context.startDate),
+          lte(schema.balanceAdjustments.createdAt, context.endDate),
+        ),
+      );
   }
 
   private async queryTotalInvested(workspaceId: string): Promise<number> {
