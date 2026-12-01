@@ -107,6 +107,62 @@ const withExtraExpenseOnMonthThree = (): HorizonBundle => ({
 });
 
 describe('projectHorizon', () => {
+  it('does not treat balances after an insufficient month as reliable', () => {
+    const result = projectHorizon(
+      bundle({
+        ledger: [
+          {
+            key: '2026-12',
+            totalIncome: 0,
+            totalExpense: 0,
+            pending: { totalIncome: 0, totalExpense: 2000 },
+            completedCount: 0,
+            plainExpenses: [],
+          },
+        ],
+      }),
+    );
+
+    expect(result.months.map((month) => month.status)).toEqual([
+      'ok',
+      'insufficient',
+      'insufficient',
+      'insufficient',
+    ]);
+  });
+
+  it('restores subsequent balances when the missing month has data', () => {
+    const result = projectHorizon(
+      bundle({
+        ledger: [
+          {
+            key: '2026-11',
+            totalIncome: 0,
+            totalExpense: 0,
+            pending: { totalIncome: 0, totalExpense: 3000 },
+            completedCount: 0,
+            plainExpenses: [],
+          },
+          {
+            key: '2026-12',
+            totalIncome: 0,
+            totalExpense: 0,
+            pending: { totalIncome: 0, totalExpense: 2000 },
+            completedCount: 0,
+            plainExpenses: [],
+          },
+        ],
+      }),
+    );
+
+    expect(result.months.slice(0, 3).map((month) => month.status)).toEqual([
+      'ok',
+      'ok',
+      'ok',
+    ]);
+    expect(result.months[2].endBalanceCents).toBe(95000);
+  });
+
   it('returns one ordered month per horizon window', () => {
     const result = projectHorizon(bundle());
 

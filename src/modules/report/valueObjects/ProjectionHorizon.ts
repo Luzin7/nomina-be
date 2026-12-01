@@ -240,6 +240,7 @@ const toPlan = (snapshot: PlanSnapshot | null): HorizonMonthPlan =>
 type MonthSource = {
   month: HorizonMonthWindow;
   current: boolean;
+  priorInsufficient: boolean;
   realized: PeriodTotals;
   ledgerEntry: LedgerMonth | undefined;
   installments: HorizonMonthInstallment[];
@@ -251,6 +252,7 @@ const isInsufficient = (
   source: MonthSource,
   recurringRules: RecurringRuleSnapshot[],
 ): boolean => {
+  if (source.priorInsufficient) return true;
   if (source.current) return false;
   if (source.projection.hasHistory) return false;
   if (hasLedgerActivity(source.ledgerEntry)) return false;
@@ -330,6 +332,7 @@ export const projectHorizon = (bundle: HorizonBundle): HorizonProjection => {
         {
           month,
           current: month.key === currentMonthKey,
+          priorInsufficient: months.at(-1)?.status === 'insufficient',
           realized,
           ledgerEntry,
           installments: installmentsByMonth.get(month.key) ?? [],
