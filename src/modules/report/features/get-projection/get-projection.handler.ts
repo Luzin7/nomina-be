@@ -89,7 +89,7 @@ export class GetProjectionService implements Service<Request, Error, Response> {
       cache: this.cache,
       key: buildCacheKey({
         route: 'projection',
-        version: 'v3',
+        version: 'v4',
         workspaceId,
         generations: { ledger, goal },
         parts: [horizon, localDay],
@@ -149,6 +149,7 @@ export class GetProjectionService implements Service<Request, Error, Response> {
       recurringRules,
       pendingInstallments,
       budgetSnapshots,
+      overdueCashExpenseCents,
     ] = await Promise.all([
       this.accountRepository.findAllByWorkspaceId(workspaceId),
       this.monthProjectionRepository.findMonthLedger({
@@ -169,6 +170,15 @@ export class GetProjectionService implements Service<Request, Error, Response> {
         workspaceId,
         windows.map((month) => month.start),
       ),
+      this.monthProjectionRepository.sumOverduePendingCashExpenses({
+        workspaceId,
+        timezone,
+        currentMonthDay: this.dateProvider.format(
+          currentMonthStart,
+          'YYYY-MM-DD',
+          timezone,
+        ),
+      }),
     ]);
 
     return {
@@ -176,6 +186,7 @@ export class GetProjectionService implements Service<Request, Error, Response> {
       asOf: now,
       timezone,
       openingBalanceCents: openingBalanceCents(accounts),
+      overdueCashExpenseCents,
       ledger,
       recurringRules,
       pendingInstallments,

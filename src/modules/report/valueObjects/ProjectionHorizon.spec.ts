@@ -84,6 +84,7 @@ const bundle = (overrides: Partial<HorizonBundle> = {}): HorizonBundle => ({
   asOf: AS_OF,
   timezone: TIMEZONE,
   openingBalanceCents: 100000,
+  overdueCashExpenseCents: 0,
   ledger,
   recurringRules: [],
   pendingInstallments: [],
@@ -107,6 +108,27 @@ const withExtraExpenseOnMonthThree = (): HorizonBundle => ({
 });
 
 describe('projectHorizon', () => {
+  it('includes overdue pending expenses in the current projected balance', () => {
+    const result = projectHorizon(
+      bundle({
+        overdueCashExpenseCents: 30000,
+        ledger: [
+          {
+            key: '2026-09',
+            totalIncome: 0,
+            totalExpense: 0,
+            pending: { totalIncome: 0, totalExpense: 30000 },
+            completedCount: 0,
+            plainExpenses: [],
+          },
+        ],
+        recurringRules: [],
+      }),
+    );
+
+    expect(result.months[0].endBalanceCents).toBe(70000);
+  });
+
   it('does not treat balances after an insufficient month as reliable', () => {
     const result = projectHorizon(
       bundle({

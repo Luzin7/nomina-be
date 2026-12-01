@@ -1,5 +1,6 @@
 import {
   AccountType,
+  BalanceMovementCause,
   RecurrenceFrequency,
   TransactionStatus,
   TransactionType,
@@ -87,9 +88,9 @@ describe('month projection repository against a real postgres', () => {
           connection: { TimeZone: sessionTimeZone },
         });
         db = drizzle(queryClient, { schema });
-        repository = new MonthProjectionRepositoryImplementation({
-          db,
-        } as unknown as DrizzleService);
+        repository = new MonthProjectionRepositoryImplementation(
+          new DrizzleService(db),
+        );
       });
 
       afterAll(async () => {
@@ -169,6 +170,68 @@ describe('month projection repository against a real postgres', () => {
           currentMonthStart: CURRENT_MONTH_START,
         });
       }
+
+      it('sums only the unpaid portion of overdue cash expenses', async () => {
+        const ws = await seedWorkspace();
+        const other = await seedWorkspace();
+        const cardId = randomUUID();
+        await db.insert(schema.accounts).values({
+          id: cardId,
+          workspaceId: ws.workspaceId,
+          name: 'Card',
+          type: AccountType.CREDIT_CARD,
+        });
+        const overdue = makeRow({
+          ...ws,
+          amount: 40000,
+          status: TransactionStatus.PENDING,
+          date: new Date('2026-09-20T15:00:00Z'),
+        });
+        await db.insert(schema.transactions).values([
+          overdue,
+          makeRow({
+            ...ws,
+            amount: 5000,
+            status: TransactionStatus.PENDING,
+            date: new Date('2026-10-01T02:59:00Z'),
+          }),
+          makeRow({
+            ...ws,
+            amount: 9000,
+            status: TransactionStatus.PENDING,
+            date: new Date('2026-10-01T03:00:00Z'),
+          }),
+          makeRow({
+            ...ws,
+            accountId: cardId,
+            amount: 20000,
+            status: TransactionStatus.PENDING,
+            date: IN_SEPTEMBER,
+          }),
+          makeRow({
+            ...other,
+            amount: 50000,
+            status: TransactionStatus.PENDING,
+            date: IN_SEPTEMBER,
+          }),
+        ]);
+        await db.insert(schema.balanceMovements).values({
+          workspaceId: ws.workspaceId,
+          accountId: ws.accountId,
+          transactionId: overdue.id,
+          cause: BalanceMovementCause.STATUS_CHANGED,
+          delta: -10000,
+          balanceAfter: 0,
+        });
+
+        const total = await repository.sumOverduePendingCashExpenses({
+          workspaceId: ws.workspaceId,
+          timezone: DEFAULT_TIMEZONE,
+          currentMonthDay: '2026-10-01',
+        });
+
+        expect(total).toBe(35000);
+      });
 
       describe('findMonthLedger', () => {
         it('should return an empty ledger for a workspace without rows', async () => {
