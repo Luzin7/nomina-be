@@ -36,6 +36,7 @@ export type MonthProjectionInput = {
   realized: PeriodTotals;
   recurringRules: RecurringRuleSnapshot[];
   nextOccurrence: (date: Date, rule: RecurringRuleSnapshot) => Date;
+  overdueCashExpenseCents?: number;
 };
 
 export type MonthProjection = {
@@ -237,7 +238,11 @@ export const projectMonthEnd = (
 ): MonthProjection => {
   const { month, realized } = input;
   const currentLedger = input.ledger.find((entry) => entry.key === month.key);
-  const scheduled = currentLedger?.pending ?? NO_TOTALS;
+  const pending = currentLedger?.pending ?? NO_TOTALS;
+  const scheduled = {
+    ...pending,
+    totalExpense: pending.totalExpense + (input.overdueCashExpenseCents ?? 0),
+  };
   const currentRows = currentLedger?.plainExpenses ?? [];
   const recurring = sumNotYetGeneratedOccurrences(input);
   const basis = selectBasisMonths(input.ledger, month.key);

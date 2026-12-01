@@ -995,7 +995,7 @@ describe('GetAvailableToSpendService', () => {
 
       expect([...cache.values.keys()]).toEqual([
         expect.stringMatching(
-          /^dashboard:available-to-spend:v11:ws-1:g\d+:c\d+:o\d+:2026-11-15:monthly$/,
+          /^dashboard:available-to-spend:v13:ws-1:g\d+:c\d+:o\d+:2026-11-15:monthly$/,
         ),
       ]);
     });

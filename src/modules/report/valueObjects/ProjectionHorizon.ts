@@ -52,6 +52,7 @@ export type HorizonBundle = {
   asOf: Date;
   timezone: string;
   openingBalanceCents: number;
+  overdueCashExpenseCents: number;
   ledger: LedgerMonth[];
   recurringRules: RecurringRuleSnapshot[];
   pendingInstallments: PendingInstallment[];
@@ -100,6 +101,7 @@ type ProjectMonthRequest = {
   realized: PeriodTotals;
   ledger: LedgerMonth[];
   recurringRules: RecurringRuleSnapshot[];
+  overdueCashExpenseCents?: number;
 };
 
 const pureDateAdder = {
@@ -167,6 +169,7 @@ export const projectMonth = ({
   realized,
   ledger,
   recurringRules,
+  overdueCashExpenseCents,
 }: ProjectMonthRequest): MonthProjection =>
   projectMonthEnd({
     month,
@@ -177,6 +180,7 @@ export const projectMonth = ({
     realized,
     ledger,
     recurringRules,
+    overdueCashExpenseCents,
     nextOccurrence: stepOccurrence,
   });
 
@@ -324,6 +328,8 @@ export const projectHorizon = (bundle: HorizonBundle): HorizonProjection => {
       realized,
       ledger: bundle.ledger,
       recurringRules: bundle.recurringRules,
+      overdueCashExpenseCents:
+        month.key === currentMonthKey ? bundle.overdueCashExpenseCents : 0,
     });
 
     endBalanceCents += postAnchorDeltaCents(projection, realized);

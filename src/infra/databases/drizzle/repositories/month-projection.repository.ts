@@ -1,4 +1,4 @@
-import { RecurrenceFrequency } from '@constants/enums';
+import { AccountType, RecurrenceFrequency } from '@constants/enums';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import {
   epochMsInUtc,
@@ -64,6 +64,31 @@ type RecurringRuleRow = {
 @Injectable()
 export class MonthProjectionRepositoryImplementation implements MonthProjectionRepository {
   constructor(private readonly drizzle: DrizzleService) {}
+
+  async sumOverduePendingCashExpenses(input: {
+    workspaceId: string;
+    timezone: string;
+    currentMonthStart: Date;
+    currentMonthDay: string;
+  }): Promise<number> {
+    const paddedEnd = new Date(input.currentMonthStart.getTime() + 172800000);
+    const [row] = await this.drizzle.withStatementTimeout((tx) =>
+      tx.execute<{ total: string }>(sql`
+      SELECT COALESCE(SUM(GREATEST(0, t.amount + LEAST(COALESCE((
+        SELECT SUM(m.delta) FROM balance_movements m
+        WHERE m.transaction_id = t.id AND m.account_id = t.account_id
+      ), 0), 0))), 0)::text AS total
+      FROM transactions t
+      INNER JOIN accounts a ON a.id = t.account_id
+      WHERE t.workspace_id = ${input.workspaceId}
+        AND a.type IN (${AccountType.CHECKING}, ${AccountType.CASH})
+        AND t.type = 'EXPENSE' AND t.status = 'PENDING'
+        AND t.date < ${paddedEnd.toISOString()}::timestamptz
+        AND ${localDayIn(instantOf(sql`t.date`), sql`${input.timezone}::text`)} < ${input.currentMonthDay}::date
+    `),
+    );
+    return Number(row.total);
+  }
 
   async findMonthLedger(query: MonthLedgerQuery): Promise<LedgerMonth[]> {
     const { workspaceId, timezone, range, currentMonthStart } = query;
