@@ -3,6 +3,34 @@
 Todas as mudanças notáveis da API são documentadas aqui.
 Segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [2.9.0](https://github.com/Luzin7/nomina-be/compare/v2.8.1...v2.9.0) (2026-12-01)
+
+### Features
+
+* expose balance adjustments in history ([d646ac9](https://github.com/Luzin7/nomina-be/commit/d646ac92a404cbc863eb813d28876441ba83f9fe))
+* **report:** add normal-pace band, transaction author and workspace members ([1ebf9ff](https://github.com/Luzin7/nomina-be/commit/1ebf9ff98fa0879f3be4f8545a9e1fcf0dc891f3))
+
+### Bug Fixes
+
+* account for card invoices in cash projections ([de04929](https://github.com/Luzin7/nomina-be/commit/de0492956e3b4852813029d5cd58c6840d96c801))
+* include manual adjustments in balance history ([0da3903](https://github.com/Luzin7/nomina-be/commit/0da39038716c5e54c047f3631d602aa797dd4fa7))
+* include overdue cash expenses in projections ([ff9aaaf](https://github.com/Luzin7/nomina-be/commit/ff9aaaf7551d9151fcc808f6607bd0212aa19660))
+* **invoices:** persist payment idempotency keys ([db0d8cb](https://github.com/Luzin7/nomina-be/commit/db0d8cbef4720b9cfc22d4e295159aa9eb528214))
+* **invoices:** prevent concurrent overpayment of selected period ([3bd448d](https://github.com/Luzin7/nomina-be/commit/3bd448d76cf1d756bf80df8717a8e3bd85862c3a))
+* **invoices:** require the target invoice period ([4ecf143](https://github.com/Luzin7/nomina-be/commit/4ecf143cd8ee2271f31d2076cdaaa8ce7a362341))
+* propagate missing data across projected balances ([67816cd](https://github.com/Luzin7/nomina-be/commit/67816cdcbcf933d526486280305df0ba4190a10d))
+* **recurring:** create first occurrence atomically ([9e62303](https://github.com/Luzin7/nomina-be/commit/9e6230325c788c7d95527c31ff549dcc7e03db9b))
+* **recurring:** respect workspace day across account timezones ([5fdd001](https://github.com/Luzin7/nomina-be/commit/5fdd00127721389fa20f24b41d6c0d00bd65338a))
+* **recurring:** use workspace day for first occurrence ([8da77e5](https://github.com/Luzin7/nomina-be/commit/8da77e54e43153439ab45fbd1eb88c8e59d00b7f))
+* regenerate lockfile with CI npm version ([e582c5c](https://github.com/Luzin7/nomina-be/commit/e582c5c6ba61ed6d1668075bdc6c4aa3245e53ad))
+* report projection shortage from closing balance ([6f8989d](https://github.com/Luzin7/nomina-be/commit/6f8989d2988a1a7ae6954f30e7ab292813022818))
+* reserve card invoices due within spending cycle ([ac31813](https://github.com/Luzin7/nomina-be/commit/ac31813871beef682ddfe2e46394aa4226fc1630))
+* reserve overdue pending cash expenses ([449c943](https://github.com/Luzin7/nomina-be/commit/449c943b3cd9c8df852a32b6cf13aabc83bef45d))
+* scope release permissions to release job ([86e6cdf](https://github.com/Luzin7/nomina-be/commit/86e6cdf89a7a9325eca7b4ad1087b9cea6bd21ee))
+* **timezone:** use workspace calendar for financial operations ([23b6dd3](https://github.com/Luzin7/nomina-be/commit/23b6dd3c2478f71b3deda7b3317b0932cfd683f4))
+* **transaction:** preserve system audit actors without assigning them user authorship ([3f64ea6](https://github.com/Luzin7/nomina-be/commit/3f64ea65fee53dba14a5d095a438545e39be329a))
+* update vulnerable backend dependencies ([5bfb585](https://github.com/Luzin7/nomina-be/commit/5bfb5850e9c692579e6d23691e4c2074c2f80cad))
+
 ## [2.8.1](https://github.com/Luzin7/nomina-be/compare/v2.8.0...v2.8.1) (2026-11-27)
 
 ### Bug Fixes
