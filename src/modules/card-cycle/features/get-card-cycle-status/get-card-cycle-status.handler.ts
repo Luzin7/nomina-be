@@ -28,6 +28,7 @@ import { Service } from '@shared/core/contracts/Service';
 import { Either, left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { GetCardCycleStatusRequest } from './get-card-cycle-status.dto';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 
 type Request = GetCardCycleStatusRequest &
   Pick<TokenPayloadSchema, 'workspaceId'> & { accountId: string };
@@ -55,6 +56,7 @@ type ResolvePeriodInput = {
   account: CreditCard;
   dueDay: number;
   dueDate: PlainDate | undefined;
+  timezone: string;
 };
 
 @Injectable()
@@ -68,6 +70,7 @@ export class GetCardCycleStatusService implements Service<
     private readonly cardCycleRepository: CardCycleRepository,
     private readonly dateProvider: DateProvider,
     private readonly cache: CacheProvider,
+    private readonly workspaceTimezone: GetWorkspaceTimezoneService,
   ) {}
 
   async execute(
@@ -89,10 +92,11 @@ export class GetCardCycleStatusService implements Service<
       this.cache,
       request.workspaceId,
     );
+    const timezone = await this.workspaceTimezone.execute(request.workspaceId);
     const localDay = this.dateProvider.format(
       this.dateProvider.now(),
       'YYYY-MM-DD',
-      account.timezone,
+      timezone,
     );
 
     return readThrough({
@@ -105,20 +109,27 @@ export class GetCardCycleStatusService implements Service<
         parts: [request.accountId, request.dueDate, localDay],
       }),
       ttlSeconds: LEDGER_CACHE_TTL_SECONDS,
-      load: () => this.computeStatus(request, account, dueDay),
+      load: () => this.computeStatus({ request, account, dueDay, timezone }),
     });
   }
 
-  private async computeStatus(
-    request: Request,
-    account: CreditCard,
-    dueDay: number,
-  ): Promise<Either<Error, CardCycleStatusResponse>> {
+  private async computeStatus({
+    request,
+    account,
+    dueDay,
+    timezone,
+  }: {
+    request: Request;
+    account: CreditCard;
+    dueDay: number;
+    timezone: string;
+  }): Promise<Either<Error, CardCycleStatusResponse>> {
     const period = await this.resolvePeriod({
       workspaceId: request.workspaceId,
       account,
       dueDay,
       dueDate: request.dueDate,
+      timezone,
     });
     const [budgets, spends] = await Promise.all([
       this.cardCycleRepository.findApplicableBudgets(request.workspaceId, [
@@ -130,7 +141,7 @@ export class GetCardCycleStatusService implements Service<
           accountId: account.id,
           periodStart: period.periodStart,
           periodEnd: period.periodEnd,
-          timezone: account.timezone,
+          timezone,
         },
       ]),
     ]);
@@ -155,6 +166,7 @@ export class GetCardCycleStatusService implements Service<
     account,
     dueDay,
     dueDate,
+    timezone,
   }: ResolvePeriodInput): Promise<CardCyclePeriodRecord> {
     if (dueDate) {
       const stored = await this.cardCycleRepository.findPeriod(
@@ -170,7 +182,7 @@ export class GetCardCycleStatusService implements Service<
       dueDate,
       dueDay,
       closingDaysBeforeDue: account.closingDaysBeforeDue,
-      timezone: account.timezone,
+      timezone,
     });
 
     return this.cardCycleRepository.materializePeriod({

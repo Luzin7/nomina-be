@@ -129,7 +129,7 @@ export class SpendableRepositoryImplementation implements SpendableRepository {
             id: schema.recurringTransactions.id,
             type: schema.recurringTransactions.type,
             accountType: schema.accounts.type,
-            timezone: schema.accounts.timezone,
+            timezone: schema.workspaces.timezone,
             amount: schema.recurringTransactions.amount,
             frequency: schema.recurringTransactions.frequency,
             interval: schema.recurringTransactions.interval,
@@ -153,6 +153,10 @@ export class SpendableRepositoryImplementation implements SpendableRepository {
           .innerJoin(
             schema.accounts,
             eq(schema.accounts.id, schema.recurringTransactions.accountId),
+          )
+          .innerJoin(
+            schema.workspaces,
+            eq(schema.workspaces.id, schema.recurringTransactions.workspaceId),
           )
           .where(
             and(

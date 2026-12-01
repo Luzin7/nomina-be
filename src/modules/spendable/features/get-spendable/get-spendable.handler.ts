@@ -104,6 +104,7 @@ type CardDraftInput = {
   card: CreditCard;
   today: PlainDate;
   window: CycleWindow;
+  timezone: string;
 };
 
 type CardContext = {
@@ -112,6 +113,7 @@ type CardContext = {
   cashAccountIds: ReadonlySet<string>;
   today: PlainDate;
   window: CycleWindow;
+  timezone: string;
 };
 
 type CardPlansInput = CardContext & { cards: CreditCard[] };
@@ -227,6 +229,7 @@ export class GetSpendableService implements Service<
           cashAccountIds,
           today,
           window,
+          timezone,
         }),
       ]);
 
@@ -333,8 +336,11 @@ export class GetSpendableService implements Service<
     cashAccountIds,
     today,
     window,
+    timezone,
   }: CardPlansInput): Promise<CardResolution[]> {
-    const drafts = cards.map((card) => this.draftOf({ card, today, window }));
+    const drafts = cards.map((card) =>
+      this.draftOf({ card, today, window, timezone }),
+    );
     const windows = drafts.flatMap((draft) => draft.windows);
     const totals =
       windows.length === 0
@@ -364,7 +370,7 @@ export class GetSpendableService implements Service<
           accountId: card.id,
           periodStart: current.periodStart,
           periodEnd: current.periodEnd,
-          timezone: card.timezone,
+          timezone,
         })),
       ),
     ]);
@@ -374,7 +380,12 @@ export class GetSpendableService implements Service<
     );
   }
 
-  private draftOf({ card, today, window }: CardDraftInput): CardDraft {
+  private draftOf({
+    card,
+    today,
+    window,
+    timezone,
+  }: CardDraftInput): CardDraft {
     const dueDay = card.dueDay;
     if (!isUsableDueDay(dueDay))
       return {
@@ -402,7 +413,7 @@ export class GetSpendableService implements Service<
       candidate,
       keys,
       windows: keys.map((key) =>
-        cardInvoiceWindowOf(card, calendar, key, today),
+        cardInvoiceWindowOf({ card, calendar, key, today, timezone }),
       ),
       totals: [],
     };

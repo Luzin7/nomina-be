@@ -62,6 +62,7 @@ type UpcomingPlan = {
   account: CreditCard;
   calendar: InvoiceCalendar;
   today: string;
+  timezone: string;
   current: InvoiceBounds;
   window: CycleWindow;
 };
@@ -70,7 +71,7 @@ type ProjectionInput = {
   recurrences: CardRecurrence[];
   from: Date;
   to: Date;
-  plan: Pick<UpcomingPlan, 'account' | 'calendar'>;
+  plan: Pick<UpcomingPlan, 'account' | 'calendar' | 'timezone'>;
 };
 
 const LOCAL_DAY_FORMAT = 'YYYY-MM-DD';
@@ -154,6 +155,7 @@ export class GetUpcomingInvoicesService implements Service<
       account,
       calendar,
       today,
+      timezone,
       current,
       window: CycleWindow.of(today, cycle),
     };
@@ -163,7 +165,7 @@ export class GetUpcomingInvoicesService implements Service<
     workspaceId: string,
     plan: UpcomingPlan,
   ): Promise<Either<Error, UpcomingInvoicesResponse>> {
-    const { account, calendar, today, current, window } = plan;
+    const { account, calendar, today, current, window, timezone } = plan;
     const candidate = openInvoiceOf(calendar, current, window);
     const keys = this.keysFrom(
       calendar,
@@ -174,7 +176,9 @@ export class GetUpcomingInvoicesService implements Service<
     );
     const totals = await this.cardInvoiceRepository.findTotals(
       workspaceId,
-      keys.map((key) => cardInvoiceWindowOf(account, calendar, key, today)),
+      keys.map((key) =>
+        cardInvoiceWindowOf({ card: account, calendar, key, today, timezone }),
+      ),
     );
     const statementOf = (key: InvoiceKey) =>
       buildInvoiceStatementFromTotals(totals[keys.indexOf(key)]);
@@ -189,11 +193,11 @@ export class GetUpcomingInvoicesService implements Service<
       .map((key) => calendar.bounds(key));
     const from = this.dateProvider.startOfDay(
       selected[0].periodStart,
-      account.timezone,
+      timezone,
     );
     const to = this.dateProvider.startOfDay(
       selected[selected.length - 1].endExclusive,
-      account.timezone,
+      timezone,
     );
 
     const recurrences = await this.cardRecurrenceRepository.findCardRecurrences(
@@ -251,14 +255,14 @@ export class GetUpcomingInvoicesService implements Service<
     recurrences,
     from,
     to,
-    plan: { account, calendar },
+    plan: { calendar, timezone },
   }: ProjectionInput): Map<InvoiceKey, number> {
     const projected = new Map<InvoiceKey, number>();
     const until = new Date(to.getTime() - 1);
 
     for (const rule of recurrences) {
       const dates = walkOccurrences({
-        rule: { ...rule, timezone: account.timezone },
+        rule: { ...rule, timezone },
         from,
         until,
         nextOccurrence: (date) =>
@@ -267,7 +271,7 @@ export class GetUpcomingInvoicesService implements Service<
               startDate: rule.startDate,
               frequency: rule.frequency,
               interval: rule.interval,
-              timezone: account.timezone,
+              timezone,
             },
             date,
             this.dateProvider,
@@ -276,7 +280,7 @@ export class GetUpcomingInvoicesService implements Service<
 
       for (const date of dates) {
         const key = calendar.invoiceKeyFor(
-          this.dateProvider.format(date, LOCAL_DAY_FORMAT, account.timezone),
+          this.dateProvider.format(date, LOCAL_DAY_FORMAT, timezone),
         );
         projected.set(key, (projected.get(key) ?? 0) + rule.amount);
       }

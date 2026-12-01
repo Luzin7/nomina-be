@@ -262,6 +262,19 @@ describe('transaction list installment position against a real postgres', () => 
     expect(positions['2026-10-15']).toEqual([3, INSTALLMENTS]);
   });
 
+  it('numbers installments using the workspace timezone across daylight saving', async () => {
+    const seed = await seedRuleWithRows({ installmentCount: 12 }, [
+      '2026-08-01T03:00:00Z',
+      '2027-02-01T03:00:00Z',
+    ]);
+    await db
+      .update(schema.accounts)
+      .set({ timezone: 'America/Santiago' })
+      .where(eq(schema.accounts.id, seed.accountId));
+    const positions = await positionsByDay(seed.workspaceId);
+    expect(positions['2027-02-01']).toEqual([7, 12]);
+  });
+
   it('should keep the position of the remaining rows when one installment is deleted', async () => {
     const { workspaceId } = await purchaseInstallments('2026-08-15');
     await db

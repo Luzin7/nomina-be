@@ -149,7 +149,7 @@ export class MonthProjectionRepositoryImplementation implements MonthProjectionR
     const rows: RecurringRuleRow[] = await this.drizzle.db
       .select({
         id: recurringTransactions.id,
-        timezone: schema.accounts.timezone,
+        timezone: schema.workspaces.timezone,
         type: recurringTransactions.type,
         categoryId: recurringTransactions.categoryId,
         amount: recurringTransactions.amount,
@@ -173,6 +173,10 @@ export class MonthProjectionRepositoryImplementation implements MonthProjectionR
       .innerJoin(
         schema.accounts,
         eq(schema.accounts.id, recurringTransactions.accountId),
+      )
+      .innerJoin(
+        schema.workspaces,
+        eq(schema.workspaces.id, recurringTransactions.workspaceId),
       )
       .where(
         and(

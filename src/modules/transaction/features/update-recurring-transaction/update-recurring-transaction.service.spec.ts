@@ -144,6 +144,7 @@ describe('UpdateRecurringTransactionService', () => {
       accountRepository,
       dateProvider,
       cacheProvider,
+      { execute: jest.fn().mockResolvedValue('UTC') } as never,
     );
   });
 
@@ -167,6 +168,12 @@ describe('UpdateRecurringTransactionService', () => {
     );
     return recurring;
   }
+
+  it('updates the schedule using the workspace timezone', async () => {
+    arrangeExistingRecurring();
+    await service.execute(makeRequest({ endDate: '2099-03-30' }));
+    expect(dateProvider.startOfDay).toHaveBeenCalledWith('2099-03-30', 'UTC');
+  });
 
   function runGenerationJob(
     now: Date,
@@ -320,6 +327,7 @@ describe('UpdateRecurringTransactionService', () => {
       accountRepository,
       new DayJsDateProvider(),
       cacheProvider,
+      { execute: jest.fn().mockResolvedValue('America/New_York') } as never,
     );
     const recurring = makeRecurring({
       id: 'rec-1',

@@ -401,7 +401,7 @@ describe('create installment purchase against a real database', () => {
       'utf8',
     );
     const [before] = await queryClient.unsafe(audit);
-    const seed = await seedWorkspace('Pacific/Auckland');
+    const seed = await seedWorkspace(SAO_PAULO_TIMEZONE);
     dateProvider.fixedNow = new Date('2026-10-24T12:00:00Z');
     await recurringService.executeDetailed({
       ...seed,
@@ -448,9 +448,10 @@ describe('create installment purchase against a real database', () => {
 
   it.each([
     ['2026-10-23', TransactionStatus.COMPLETED],
-    ['2026-10-24', TransactionStatus.PENDING],
+    ['2026-10-24', TransactionStatus.COMPLETED],
+    ['2026-10-25', TransactionStatus.PENDING],
   ])(
-    'uses the account timezone to decide the first installment status: purchase on %s',
+    'uses the workspace timezone to decide the first installment status: purchase on %s',
     async (purchaseDate, expectedStatus) => {
       dateProvider.fixedNow = PINNED_NOW;
       const seed = await seedWorkspace(SAO_PAULO_TIMEZONE);

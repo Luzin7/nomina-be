@@ -69,6 +69,7 @@ type CardContext = {
   calendar: InvoiceCalendar;
   today: PlainDate;
   workspaceId: string;
+  timezone: string;
 };
 
 const invoiceKeyOf = (year: number, month: number): InvoiceKey =>
@@ -115,6 +116,7 @@ export class GetCreditCardInvoiceService implements Service<
       calendar,
       today,
       workspaceId: props.workspaceId,
+      timezone,
     };
     const resolved =
       props.month && props.year
@@ -159,12 +161,18 @@ export class GetCreditCardInvoiceService implements Service<
   }
 
   private async requestedInvoiceOf(
-    { account, calendar, today, workspaceId }: CardContext,
+    { account, calendar, today, workspaceId, timezone }: CardContext,
     month: number,
     year: number,
   ): Promise<ResolvedInvoice> {
     const bounds = calendar.bounds(invoiceKeyOf(year, month));
-    const window = cardInvoiceWindowOf(account, calendar, bounds.key, today);
+    const window = cardInvoiceWindowOf({
+      card: account,
+      calendar,
+      key: bounds.key,
+      today,
+      timezone,
+    });
     const [totals] = await this.cardInvoiceRepository.findTotals(workspaceId, [
       window,
     ]);
@@ -177,6 +185,7 @@ export class GetCreditCardInvoiceService implements Service<
     calendar,
     today,
     workspaceId,
+    timezone,
   }: CardContext): Promise<ResolvedInvoice | null> {
     const cycle = await this.workspaceCycle.execute(workspaceId);
     if (cycle === null) return null;
@@ -189,7 +198,7 @@ export class GetCreditCardInvoiceService implements Service<
         ? [candidate.key, current.key]
         : [current.key];
     const windows = keys.map((key) =>
-      cardInvoiceWindowOf(account, calendar, key, today),
+      cardInvoiceWindowOf({ card: account, calendar, key, today, timezone }),
     );
     const totals = await this.cardInvoiceRepository.findTotals(
       workspaceId,

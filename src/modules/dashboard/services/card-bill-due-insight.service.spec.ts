@@ -2,12 +2,16 @@ import { ListAccountsService } from '@modules/account/features/list-accounts/lis
 import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import { makeCreditCard } from '@modules/account/test-helpers/mock-factories';
 import { CardInvoiceTotals } from '@modules/account/valueObjects/CardInvoiceWindow';
-import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
 import { right } from '@shared/core/errors/Either';
 import { CardBillDueInsightService } from './card-bill-due-insight.service';
 
 const TODAY = '2026-11-15';
-const REQUEST = { workspaceId: 'ws-1', sub: 'user-1', today: TODAY };
+const REQUEST = {
+  workspaceId: 'ws-1',
+  sub: 'user-1',
+  today: TODAY,
+  timezone: 'America/Sao_Paulo',
+};
 
 const makeTotals = (
   overrides: Partial<CardInvoiceTotals> = {},
@@ -42,14 +46,9 @@ describe('CardBillDueInsightService', () => {
       findTotals: jest.fn(),
       findPeriodTransactions: jest.fn(),
     } as jest.Mocked<CardInvoiceRepository>;
-    const dateProvider = new DayJsDateProvider();
-    jest
-      .spyOn(dateProvider, 'now')
-      .mockReturnValue(new Date('2026-11-15T12:00:00.000Z'));
     service = new CardBillDueInsightService(
       listAccounts,
       cardInvoiceRepository,
-      dateProvider,
     );
   });
 
@@ -99,14 +98,10 @@ describe('CardBillDueInsightService', () => {
     expect(cardInvoiceRepository.findTotals).not.toHaveBeenCalled();
   });
 
-  it('uses the date of each card timezone as today', async () => {
-    jest
-      .spyOn(DayJsDateProvider.prototype, 'now')
-      .mockReturnValue(new Date('2026-11-15T02:30:00.000Z'));
+  it('uses the workspace day for every card', async () => {
     service = new CardBillDueInsightService(
       listAccounts,
       cardInvoiceRepository,
-      new DayJsDateProvider(),
     );
     givenCards(
       makeCreditCard({
@@ -124,8 +119,16 @@ describe('CardBillDueInsightService', () => {
     await service.execute(REQUEST);
 
     expect(cardInvoiceRepository.findTotals).toHaveBeenCalledWith('ws-1', [
-      expect.objectContaining({ accountId: 'recife', today: '2026-11-14' }),
-      expect.objectContaining({ accountId: 'utc', today: '2026-11-15' }),
+      expect.objectContaining({
+        accountId: 'recife',
+        today: TODAY,
+        timezone: 'America/Sao_Paulo',
+      }),
+      expect.objectContaining({
+        accountId: 'utc',
+        today: TODAY,
+        timezone: 'America/Sao_Paulo',
+      }),
     ]);
   });
 });

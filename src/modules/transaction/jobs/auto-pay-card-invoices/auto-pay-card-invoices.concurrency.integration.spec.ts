@@ -231,6 +231,58 @@ describe('auto pay card invoices against a real postgres', () => {
       .where(eq(schema.cardInvoiceSettlements.cardAccountId, cardId));
   }
 
+  it('uses the workspace timezone when deciding automatic invoice payments', async () => {
+    const seed = await seedAutopayCard();
+    await db
+      .update(schema.accounts)
+      .set({ timezone: 'Asia/Tokyo' })
+      .where(eq(schema.accounts.id, seed.cardId));
+    const repository = moduleRef.get(CardInvoiceSettlementRepository);
+    const [candidate] = await repository.findAutopayCandidates(null, 10);
+    expect(candidate.timezone).toBe('UTC');
+  });
+
+  it('reads and pays the same workspace-day invoice when the card timezone differs', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    await db
+      .update(schema.accounts)
+      .set({ timezone: 'Asia/Tokyo', balance: AMOUNT + 1234 })
+      .where(eq(schema.accounts.id, cardId));
+    await db.insert(schema.transactions).values({
+      id: randomUUID(),
+      workspaceId,
+      accountId: cardId,
+      categoryId: SYSTEM_CATEGORY.CREDIT_CARD_PAYMENT.id,
+      title: 'Boundary charge',
+      amount: 1234,
+      date: new Date('2024-01-13T23:00:00Z'),
+      type: TransactionType.EXPENSE,
+      status: TransactionStatus.COMPLETED,
+    });
+    const invoice = await moduleRef.get(GetCreditCardInvoiceService).execute({
+      workspaceId,
+      sub: authorId,
+      accountId: cardId,
+      month: 1,
+      year: 2024,
+    });
+    expect(invoice.isRight()).toBe(true);
+    if (invoice.isLeft()) return;
+    expect(invoice.value.totalAmount).toBe(BigInt(AMOUNT + 1234));
+    const payment = await payInvoice.execute({
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      amount: AMOUNT + 1234,
+      month: 1,
+      year: 2024,
+      categoryId: undefined,
+    });
+    expect(payment.isRight()).toBe(true);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - AMOUNT - 1234);
+  });
+
   async function paymentsOf(cardId: string) {
     return db
       .select()

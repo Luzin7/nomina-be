@@ -84,6 +84,7 @@ describe('SaveCardCycleBudgetService', () => {
       cardCycleRepository,
       dateProvider,
       new InMemoryCacheProvider(),
+      { execute: jest.fn().mockResolvedValue('America/Sao_Paulo') } as never,
     );
   });
 
@@ -110,6 +111,24 @@ describe('SaveCardCycleBudgetService', () => {
       effectiveFrom: '2026-11-28',
       limitCents: 250_000,
     });
+  });
+
+  it('checks the current cycle in the workspace timezone', async () => {
+    service = new SaveCardCycleBudgetService(
+      accountRepository,
+      cardCycleRepository,
+      dateProvider,
+      new InMemoryCacheProvider(),
+      { execute: jest.fn().mockResolvedValue('UTC') } as never,
+    );
+    const format = jest.spyOn(dateProvider, 'format');
+    await service.execute({
+      workspaceId: 'ws-1',
+      accountId: 'acc-1',
+      effectiveFrom: '2026-11-28',
+      limitCents: 250_000,
+    });
+    expect(format).toHaveBeenCalledWith(expect.any(Date), 'YYYY-MM-DD', 'UTC');
   });
 
   it('creates the limit for a future cycle in the series', async () => {

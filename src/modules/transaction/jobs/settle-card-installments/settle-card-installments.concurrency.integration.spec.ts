@@ -117,7 +117,7 @@ describe('settle card installments against a real postgres', () => {
     );
   });
 
-  async function seedWorkspace(): Promise<{
+  async function seedWorkspace(timezone = 'UTC'): Promise<{
     workspaceId: string;
     categoryId: string;
   }> {
@@ -127,7 +127,7 @@ describe('settle card installments against a real postgres', () => {
     await db.insert(schema.workspaces).values({
       id: workspaceId,
       name: 'Settlement',
-      timezone: 'UTC',
+      timezone,
     });
     await db.insert(schema.categories).values({
       id: categoryId,
@@ -398,6 +398,22 @@ describe('settle card installments against a real postgres', () => {
     expect(await statusOf(futureCardTx)).toBe(TransactionStatus.PENDING);
     expect(await statusOf(dueCheckingTx)).toBe(TransactionStatus.PENDING);
   });
+
+  it('does not settle a card entry before its workspace day begins', async () => {
+    const { workspaceId, categoryId } = await seedWorkspace();
+    const accountId = await seedAccount(workspaceId, 'CREDIT_CARD', {
+      timezone: 'Asia/Tokyo',
+    });
+    const id = await seedPending(
+      { workspaceId, categoryId, accountId },
+      new Date('2024-01-16T00:00:00Z'),
+    );
+    jest
+      .spyOn(dateProvider, 'now')
+      .mockReturnValue(new Date('2024-01-15T23:00:00Z'));
+    await service.execute();
+    expect(await statusOf(id)).toBe(TransactionStatus.PENDING);
+  });
   describe.each(DATE_COLUMN_TYPES)(
     'day boundaries with a %s date column',
     (columnType) => {
@@ -422,7 +438,7 @@ describe('settle card installments against a real postgres', () => {
         const nextDayStart = localMidnight(offsetHours, 1);
 
         async function seedCardTransactionAt(instantMs: number) {
-          const { workspaceId, categoryId } = await seedWorkspace();
+          const { workspaceId, categoryId } = await seedWorkspace(timezone);
           const accountId = await seedAccount(workspaceId, 'CREDIT_CARD', {
             timezone,
           });

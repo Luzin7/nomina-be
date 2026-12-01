@@ -23,6 +23,7 @@ import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { inferInstallmentCount } from '@utils/installmentSchedule';
 import { UpdateRecurringTransactionRequest } from './update-recurring-transaction.dto';
 import { invalidateLedgerReads } from '@shared/cache/report-cache';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 
 type Request = UpdateRecurringTransactionRequest & {
   recurringTransactionId: string;
@@ -41,6 +42,7 @@ export class UpdateRecurringTransactionService implements Service<
     private readonly accountRepository: AccountRepository,
     private readonly dateProvider: DateProvider,
     private readonly redisService: CacheProvider,
+    private readonly workspaceTimezone: GetWorkspaceTimezoneService,
   ) {}
 
   async execute(request: Request): Promise<Either<Error, Response>> {
@@ -55,11 +57,8 @@ export class UpdateRecurringTransactionService implements Service<
     );
     if (depsValidation.isLeft()) return left(depsValidation.value);
 
-    const mutationResult = this.applyMutations(
-      recurring,
-      account.timezone,
-      request,
-    );
+    const timezone = await this.workspaceTimezone.execute(request.workspaceId);
+    const mutationResult = this.applyMutations(recurring, timezone, request);
     if (mutationResult.isLeft()) return left(mutationResult.value);
 
     const updated = await this.recurringRepository.update(recurring);

@@ -116,8 +116,8 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       this.drizzle.db
         .select({
           transaction: schema.transactions,
-          installmentNumber: installmentNumberSql(schema.accounts.timezone),
-          installmentCount: installmentCountSql(schema.accounts.timezone),
+          installmentNumber: installmentNumberSql(schema.workspaces.timezone),
+          installmentCount: installmentCountSql(schema.workspaces.timezone),
           createdByName: schema.users.name,
         })
         .from(schema.transactions)
@@ -125,9 +125,9 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
           schema.recurringTransactions,
           eq(schema.recurringTransactions.id, schema.transactions.recurringId),
         )
-        .leftJoin(
-          schema.accounts,
-          eq(schema.accounts.id, schema.recurringTransactions.accountId),
+        .innerJoin(
+          schema.workspaces,
+          eq(schema.workspaces.id, schema.transactions.workspaceId),
         )
         .leftJoin(
           schema.users,
@@ -717,6 +717,10 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         schema.accounts,
         eq(schema.accounts.id, schema.transactions.accountId),
       )
+      .innerJoin(
+        schema.workspaces,
+        eq(schema.workspaces.id, schema.transactions.workspaceId),
+      )
       .where(due)
       .orderBy(schema.transactions.date, schema.transactions.id)
       .limit(limit);
@@ -727,6 +731,10 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       .innerJoin(
         schema.accounts,
         eq(schema.accounts.id, schema.transactions.accountId),
+      )
+      .innerJoin(
+        schema.workspaces,
+        eq(schema.workspaces.id, schema.transactions.workspaceId),
       )
       .where(due);
 
@@ -741,11 +749,11 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
   private dueCardTransactionsFilter(now: Date) {
     const transactionDay = localDayIn(
       instantOf(schema.transactions.date),
-      schema.accounts.timezone,
+      schema.workspaces.timezone,
     );
     const today = localDayIn(
       sql`${now.toISOString()}::timestamptz`,
-      schema.accounts.timezone,
+      schema.workspaces.timezone,
     );
 
     return and(

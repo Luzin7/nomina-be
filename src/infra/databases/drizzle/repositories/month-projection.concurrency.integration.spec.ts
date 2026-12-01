@@ -5,6 +5,7 @@ import {
   TransactionType,
 } from '@constants/enums';
 import { DEFAULT_TIMEZONE } from '@constants/timezone';
+import { eq } from 'drizzle-orm';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import * as schema from '@infra/databases/drizzle/schema';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
@@ -524,6 +525,19 @@ describe('month projection repository against a real postgres', () => {
       });
 
       describe('findActiveRecurringRules', () => {
+        it('uses the workspace timezone for projected recurring rules', async () => {
+          const ws = await seedWorkspace();
+          await db
+            .update(schema.accounts)
+            .set({ timezone: 'Pacific/Auckland' })
+            .where(eq(schema.accounts.id, ws.accountId));
+          await db.insert(schema.recurringTransactions).values(makeRule(ws));
+          const [rule] = await repository.findActiveRecurringRules(
+            ws.workspaceId,
+            MARCH,
+          );
+          expect(rule.timezone).toBe(DEFAULT_TIMEZONE);
+        });
         it('should return only active income and expense rules that overlap the month', async () => {
           const ws = await seedWorkspace();
           const active = makeRule(ws);
