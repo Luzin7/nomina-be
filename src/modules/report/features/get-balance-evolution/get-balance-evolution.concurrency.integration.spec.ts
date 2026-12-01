@@ -407,7 +407,12 @@ describe('balance evolution net worth series', () => {
       const day = result.value.investments.find(
         (item) => item.date === adjustmentDay,
       );
-      expect(day).toMatchObject({ balance: 400, income: 0, expense: 0 });
+      expect(day).toMatchObject({
+        balance: 400,
+        income: 0,
+        expense: 0,
+        adjustment: -100,
+      });
       expect(
         result.value.investments.find((item) => item.date === '2026-10-18')
           ?.balance,

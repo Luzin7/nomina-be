@@ -25,6 +25,7 @@ export type DaySummary = {
   income: number;
   expense: number;
   balance: number;
+  adjustment?: number;
 };
 
 type Response = {
@@ -264,6 +265,9 @@ function toDaySummaries(
       income: MoneyUtils.centsToDecimal(dayData.income),
       expense: MoneyUtils.centsToDecimal(dayData.expense),
       balance: MoneyUtils.centsToDecimal(accumulatedBalance),
+      ...(dayData.adjustment !== 0
+        ? { adjustment: MoneyUtils.centsToDecimal(dayData.adjustment) }
+        : {}),
     });
   }
 
