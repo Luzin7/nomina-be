@@ -5,10 +5,7 @@ on:
     branches: [ main ]
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-  packages: write
+  contents: read
 
 concurrency:
   group: release-main
@@ -49,6 +46,11 @@ jobs:
           echo "Build successful - dist directory created"
 
   release:
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      packages: write
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 30
