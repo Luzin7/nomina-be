@@ -21,6 +21,12 @@ import postgres from 'postgres';
 import { CardCycleRepositoryImplementation } from '@infra/databases/drizzle/repositories/card-cycle.repository';
 import { CardInvoiceRepositoryImplementation } from '@infra/databases/drizzle/repositories/card-invoice.repository';
 import { SpendableRepositoryImplementation } from '@infra/databases/drizzle/repositories/spendable.repository';
+import { AccountRepositoryImplementation } from '@infra/databases/drizzle/repositories/account.repository';
+import { WorkspaceRepositoryImplementation } from '@infra/databases/drizzle/repositories/workspace.repository';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
+import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
+import { InMemoryCacheProvider } from '@shared/cache/test-helpers/in-memory-cache';
+import { GetSpendableService } from './get-spendable.handler';
 
 type Database = ReturnType<typeof drizzle<typeof schema>>;
 
@@ -214,6 +220,119 @@ describe('spendable reads against a real postgres', () => {
     return id;
   }
 
+  function makeSpendableService(
+    dateProvider: DayJsDateProvider,
+  ): GetSpendableService {
+    const cache = new InMemoryCacheProvider();
+    return new GetSpendableService(
+      new AccountRepositoryImplementation(drizzleService),
+      cardCycle,
+      cardInvoice,
+      spendable,
+      new GetWorkspaceTimezoneService(
+        new WorkspaceRepositoryImplementation(drizzleService),
+        cache,
+      ),
+      dateProvider,
+      cache,
+    );
+  }
+
+  it('reserves a closed invoice only when its due date enters the cycle', async () => {
+    await insertAccount('checking', { balance: 250000 });
+    await insertAccount('card', {
+      type: AccountType.CREDIT_CARD,
+      dueDay: 6,
+      closingDaysBeforeDue: 10,
+    });
+    await insertTransaction({
+      accountId: 'card',
+      amount: 120000,
+      date: '2026-11-10T15:00:00.000Z',
+    });
+    const dateProvider = new DayJsDateProvider();
+    const now = jest.spyOn(dateProvider, 'now');
+    now.mockReturnValue(new Date('2026-11-29T12:00:00.000Z'));
+    const service = makeSpendableService(dateProvider);
+
+    const november = await service.execute({ workspaceId });
+    now.mockReturnValue(new Date('2026-12-01T12:00:00.000Z'));
+    const december = await service.execute({ workspaceId });
+
+    expect(november.isRight() && november.value.obligationsCents).toBe(0);
+    expect(november.isRight() && november.value.cashFreeCents).toBe(250000);
+    expect(december.isRight() && december.value.obligationsCents).toBe(120000);
+  });
+
+  it('keeps older overdue debt while excluding charges due next month', async () => {
+    await insertAccount('checking', { balance: 100000 });
+    await insertAccount('card', {
+      type: AccountType.CREDIT_CARD,
+      dueDay: 6,
+      closingDaysBeforeDue: 10,
+    });
+    await insertTransaction({
+      accountId: 'card',
+      amount: 40000,
+      date: '2026-10-10T15:00:00.000Z',
+    });
+    await insertTransaction({
+      accountId: 'card',
+      amount: 70000,
+      date: '2026-11-10T15:00:00.000Z',
+    });
+    const dateProvider = new DayJsDateProvider();
+    jest
+      .spyOn(dateProvider, 'now')
+      .mockReturnValue(new Date('2026-11-29T12:00:00.000Z'));
+
+    const result = await makeSpendableService(dateProvider).execute({
+      workspaceId,
+    });
+
+    expect(result.isRight() && result.value.obligationsCents).toBe(40000);
+    expect(result.isRight() && result.value.cashFreeCents).toBe(60000);
+
+    await insertTransaction({
+      accountId: 'checking',
+      destinationAccountId: 'card',
+      type: TransactionType.TRANSFER,
+      amount: 10000,
+      date: '2026-11-20T15:00:00.000Z',
+    });
+    const partiallyPaid = await makeSpendableService(dateProvider).execute({
+      workspaceId,
+    });
+    expect(
+      partiallyPaid.isRight() && partiallyPaid.value.obligationsCents,
+    ).toBe(30000);
+    expect(partiallyPaid.isRight() && partiallyPaid.value.cashFreeCents).toBe(
+      70000,
+    );
+  });
+
+  it('deducts the unpaid portion of an overdue cash expense from available cash', async () => {
+    await insertAccount('checking', { balance: 100000 });
+    const overdue = await insertTransaction({
+      accountId: 'checking',
+      amount: 40000,
+      status: TransactionStatus.PENDING,
+      date: '2026-10-10T15:00:00.000Z',
+    });
+    await insertMovement(overdue, 'checking', -10000, 100000);
+    const dateProvider = new DayJsDateProvider();
+    jest
+      .spyOn(dateProvider, 'now')
+      .mockReturnValue(new Date('2026-11-15T12:00:00.000Z'));
+
+    const result = await makeSpendableService(dateProvider).execute({
+      workspaceId,
+    });
+
+    expect(result.isRight() && result.value.obligationsCents).toBe(30000);
+    expect(result.isRight() && result.value.cashFreeCents).toBe(70000);
+  });
+
   async function insertMovement(
     transactionId: string,
     accountId: string,
@@ -244,6 +363,70 @@ describe('spendable reads against a real postgres', () => {
         type: AccountType.INVESTMENT,
         balance: 999000,
       });
+    });
+
+    it('reserves overdue pending cash expenses through the cycle end', async () => {
+      const overdue = await insertTransaction({
+        accountId: 'checking',
+        amount: 40000,
+        status: TransactionStatus.PENDING,
+        date: '2026-10-10T15:00:00.000Z',
+      });
+      await insertMovement(overdue, 'checking', -10000, 190000);
+      await insertTransaction({
+        accountId: 'checking',
+        amount: 5000,
+        status: TransactionStatus.PENDING,
+        date: '2026-11-01T02:30:00.000Z',
+      });
+      await insertTransaction({
+        accountId: 'checking',
+        amount: 7000,
+        status: TransactionStatus.PENDING,
+        date: '2026-12-01T02:30:00.000Z',
+      });
+      await insertTransaction({
+        accountId: 'checking',
+        amount: 9000,
+        status: TransactionStatus.PENDING,
+        date: '2026-12-01T03:30:00.000Z',
+      });
+      await insertTransaction({
+        accountId: 'checking',
+        amount: 6000,
+        status: TransactionStatus.COMPLETED,
+        date: '2026-10-10T15:00:00.000Z',
+      });
+
+      const { pendingCents } = await spendable.readCashSnapshot({
+        workspaceId,
+        ...WINDOW,
+      });
+
+      expect(pendingCents).toBe(42000);
+    });
+
+    it('uses the workspace local cycle end in a positive-offset timezone', async () => {
+      await insertTransaction({
+        accountId: 'checking',
+        amount: 5000,
+        status: TransactionStatus.PENDING,
+        date: '2026-11-30T09:59:00.000Z',
+      });
+      await insertTransaction({
+        accountId: 'checking',
+        amount: 9000,
+        status: TransactionStatus.PENDING,
+        date: '2026-11-30T10:00:00.000Z',
+      });
+
+      const { pendingCents } = await spendable.readCashSnapshot({
+        workspaceId,
+        ...WINDOW,
+        timezone: 'Pacific/Kiritimati',
+      });
+
+      expect(pendingCents).toBe(5000);
     });
 
     it('sums only cash income and cash pending expenses inside the local window', async () => {
