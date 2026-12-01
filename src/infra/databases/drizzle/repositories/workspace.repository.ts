@@ -3,9 +3,12 @@ import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { Category } from '@modules/category/entities/Category';
 import { Workspace } from '@modules/workspace/entities/Workspace';
 import { WorkspaceUser } from '@modules/workspace/entities/WorkspaceUser';
-import { WorkspaceRepository } from '@modules/workspace/repositories/contracts/WorkspaceRepository';
+import {
+  WorkspaceMemberSummary,
+  WorkspaceRepository,
+} from '@modules/workspace/repositories/contracts/WorkspaceRepository';
 import { Injectable } from '@nestjs/common';
-import { and, asc, count, desc, eq } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
 import { CategoryMapper } from '../mappers/category.mapper';
 import { WorkspaceMapper } from '../mappers/workspace.mapper';
 import * as schema from '../schema';
@@ -144,6 +147,7 @@ export class WorkspaceRepositoryImplementation implements WorkspaceRepository {
       workspace: Workspace;
       role: UserRole;
       isDefault: boolean;
+      members: WorkspaceMemberSummary[];
     }>;
     total: number;
   }> {
@@ -176,14 +180,58 @@ export class WorkspaceRepositoryImplementation implements WorkspaceRepository {
         .where(isMember),
     ]);
 
+    const workspaceIds = rows.map((row) => row.workspace.id);
+    const membersByWorkspace =
+      await this.findMembersByWorkspaceIds(workspaceIds);
+
     return {
       workspaces: rows.map((row) => ({
         workspace: WorkspaceMapper.toDomain(row.workspace),
         role: row.workspaceUser.role as UserRole,
         isDefault: row.workspaceUser.isDefault,
+        members: membersByWorkspace.get(row.workspace.id) ?? [],
       })),
       total: totalCount,
     };
+  }
+
+  private async findMembersByWorkspaceIds(
+    workspaceIds: string[],
+  ): Promise<Map<string, WorkspaceMemberSummary[]>> {
+    const membersByWorkspace = new Map<string, WorkspaceMemberSummary[]>();
+    if (workspaceIds.length === 0) return membersByWorkspace;
+
+    const memberRows = await this.drizzle.db
+      .select({
+        workspaceId: schema.workspaceUsers.workspaceId,
+        id: schema.users.id,
+        name: schema.users.name,
+        avatarUrl: schema.users.avatarUrl,
+        role: schema.workspaceUsers.role,
+      })
+      .from(schema.workspaceUsers)
+      .innerJoin(
+        schema.users,
+        eq(schema.workspaceUsers.userId, schema.users.id),
+      )
+      .where(inArray(schema.workspaceUsers.workspaceId, workspaceIds))
+      .orderBy(
+        asc(schema.workspaceUsers.joinedAt),
+        asc(schema.workspaceUsers.id),
+      );
+
+    for (const row of memberRows) {
+      const list = membersByWorkspace.get(row.workspaceId) ?? [];
+      list.push({
+        id: row.id,
+        name: row.name,
+        avatarUrl: row.avatarUrl,
+        role: row.role as UserRole,
+      });
+      membersByWorkspace.set(row.workspaceId, list);
+    }
+
+    return membersByWorkspace;
   }
 
   async countOwnedByUserId(userId: string): Promise<number> {

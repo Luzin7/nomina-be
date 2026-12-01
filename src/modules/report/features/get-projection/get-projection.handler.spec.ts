@@ -7,6 +7,7 @@ import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-wor
 import { Logger } from '@nestjs/common';
 import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
 import { GetProjectionService } from './get-projection.handler';
+import { ProjectCardInvoicesService } from '@modules/report/services/project-card-invoices.service';
 
 const NOW = new Date('2026-10-15T12:00:00.000Z');
 
@@ -17,6 +18,7 @@ const buildService = () => {
   } as unknown as AccountRepository;
   const monthProjectionRepository = {
     findMonthLedger: jest.fn().mockResolvedValue([]),
+    sumOverduePendingCashExpenses: jest.fn().mockResolvedValue(0),
     findActiveRecurringRules: jest.fn().mockResolvedValue([]),
     findPendingInstallments: jest.fn().mockResolvedValue([]),
   } as unknown as MonthProjectionRepository;
@@ -36,6 +38,17 @@ const buildService = () => {
     workspaceTimezone,
     dateProvider,
     new InMemoryCacheProvider(),
+    {
+      execute: jest
+        .fn()
+        .mockResolvedValue({
+          due: {},
+          posted: {},
+          pending: {},
+          recurring: {},
+          bills: {},
+        }),
+    } as unknown as ProjectCardInvoicesService,
   );
 
   return {
@@ -50,6 +63,21 @@ const request = { workspaceId: 'ws-1', sub: 'user-1' };
 
 describe('GetProjectionService', () => {
   afterEach(() => jest.restoreAllMocks());
+
+  it('reserves overdue cash expenses in the current projection', async () => {
+    const { service, monthProjectionRepository } = buildService();
+    jest
+      .spyOn(monthProjectionRepository, 'sumOverduePendingCashExpenses')
+      .mockResolvedValue(30000);
+
+    const result = await service.execute(request);
+
+    if (result.isLeft()) throw result.value;
+    expect(result.value.projection.months[0].endBalanceCents).toBe(-30000);
+    expect(
+      result.value.projection.months[0].sources.scheduled.totalExpense,
+    ).toBe(30000);
+  });
 
   it('returns six ordered months by default', async () => {
     const { service } = buildService();

@@ -31,13 +31,17 @@ export class CardInvoiceSettlementRepositoryImplementation implements CardInvoic
       .select({
         cardAccountId: schema.accounts.id,
         workspaceId: schema.accounts.workspaceId,
-        timezone: schema.accounts.timezone,
+        timezone: schema.workspaces.timezone,
         dueDay: schema.accounts.dueDay,
         closingDaysBeforeDue: schema.accounts.closingDaysBeforeDue,
         sourceAccountId: schema.accounts.autoPaySourceAccountId,
         autoPayEnabledAt: schema.accounts.autoPayEnabledAt,
       })
       .from(schema.accounts)
+      .innerJoin(
+        schema.workspaces,
+        eq(schema.workspaces.id, schema.accounts.workspaceId),
+      )
       .where(
         and(
           autopayCandidateFilter,

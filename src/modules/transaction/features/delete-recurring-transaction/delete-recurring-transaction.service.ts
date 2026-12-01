@@ -11,6 +11,7 @@ import { Either, left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { DeleteRecurringTransactionRequest } from './delete-recurring-transaction.dto';
 import { invalidateLedgerReads } from '@shared/cache/report-cache';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 
 type Request = DeleteRecurringTransactionRequest &
   Pick<TokenPayloadBase, 'workspaceId'>;
@@ -26,6 +27,7 @@ export class DeleteRecurringTransactionService implements Service<
     private readonly accountRepository: AccountRepository,
     private readonly dateProvider: DateProvider,
     private readonly redisService: CacheProvider,
+    private readonly workspaceTimezone: GetWorkspaceTimezoneService,
   ) {}
 
   async execute({
@@ -50,14 +52,15 @@ export class DeleteRecurringTransactionService implements Service<
       return left(new AccountNotFoundError());
     }
 
+    const timezone = await this.workspaceTimezone.execute(workspaceId);
     await this.recurringRepository.deleteWithFuturePendingOccurrences(
       recurringTransactionId,
       {
         workspaceId,
-        timezone: account.timezone,
+        timezone,
         todayStart: this.dateProvider.startOfDay(
           this.dateProvider.now(),
-          account.timezone,
+          timezone,
         ),
       },
     );

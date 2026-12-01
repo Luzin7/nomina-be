@@ -74,6 +74,7 @@ describe('UpdateTransactionService', () => {
   let transactionRepository: jest.Mocked<TransactionRepository>;
   let cacheProvider: jest.Mocked<CacheProvider>;
   let workspaceTimezone: jest.Mocked<GetWorkspaceTimezoneService>;
+  let dateProvider: jest.Mocked<DateProvider>;
   let detectionDispatcher: jest.Mocked<RecurringSuggestionDetectionDispatcher>;
 
   beforeEach(() => {
@@ -92,15 +93,16 @@ describe('UpdateTransactionService', () => {
     const startOfDay = (value: string | Date): Date =>
       value instanceof Date ? value : new Date(`${value}T00:00:00.000Z`);
 
+    dateProvider = {
+      now: jest.fn(() => new Date('2024-01-01T00:00:00.000Z')),
+      startOfDay: jest.fn(startOfDay),
+      format: jest.fn((date: Date) => date.toISOString().slice(0, 7)),
+    } as unknown as jest.Mocked<DateProvider>;
     service = new UpdateTransactionService(
       accountRepository,
       categoryRepository,
       transactionRepository,
-      {
-        now: jest.fn(() => new Date('2024-01-01T00:00:00.000Z')),
-        startOfDay: jest.fn(startOfDay),
-        format: jest.fn((date: Date) => date.toISOString().slice(0, 7)),
-      } as unknown as jest.Mocked<DateProvider>,
+      dateProvider,
       workspaceTimezone,
       cacheProvider,
       detectionDispatcher,
@@ -108,6 +110,15 @@ describe('UpdateTransactionService', () => {
   });
 
   afterEach(() => jest.clearAllMocks());
+
+  it('interprets edited dates using the workspace timezone', async () => {
+    workspaceTimezone.execute.mockResolvedValue('UTC');
+    transactionRepository.updateWithBalanceEffect.mockResolvedValue(
+      right(makeTransaction()),
+    );
+    await service.execute(makeRequest({ date: '2024-02-10' }));
+    expect(dateProvider.startOfDay).toHaveBeenCalledWith('2024-02-10', 'UTC');
+  });
 
   it('notifies detection once after the ledger bump without awaiting it', async () => {
     transactionRepository.updateWithBalanceEffect.mockResolvedValue(
@@ -177,5 +188,20 @@ describe('UpdateTransactionService', () => {
 
     expect(result.isLeft()).toBe(true);
     expect(detectionDispatcher.notify).not.toHaveBeenCalled();
+  });
+
+  it('preserves existing createdBy when updated by another user', async () => {
+    const previous = makeTransaction({ createdBy: 'original-author' });
+    transactionRepository.findUniqueById.mockResolvedValue(previous);
+    transactionRepository.updateWithBalanceEffect.mockImplementation(
+      async (_id, mutate) => right(mutate(previous).value as Transaction),
+    );
+
+    const result = await service.execute(makeRequest({ sub: 'editor-user' }));
+
+    expect(result.isRight()).toBe(true);
+    if (result.isRight()) {
+      expect(result.value.createdBy).toBe('original-author');
+    }
   });
 });

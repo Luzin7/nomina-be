@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import { BALANCE_BACKFILL_ACTOR } from '@constants/actors';
 import { TransactionStatus, TransactionType } from '@constants/enums';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
@@ -5,6 +6,7 @@ import { RedisService } from '@infra/cache/redis/RedisService';
 import { DRIZZLE_TOKEN } from '@infra/databases/drizzle/drizzle.provider';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { AccountRepositoryImplementation } from '@infra/databases/drizzle/repositories/account.repository';
+import { CardInvoiceRepositoryImplementation } from '@infra/databases/drizzle/repositories/card-invoice.repository';
 import { CategoryRepositoryImplementation } from '@infra/databases/drizzle/repositories/category.repository';
 import { MonthProjectionRepositoryImplementation } from '@infra/databases/drizzle/repositories/month-projection.repository';
 import { ReportRepositoryImplementation } from '@infra/databases/drizzle/repositories/report.repository';
@@ -13,6 +15,7 @@ import { WorkspaceRepositoryImplementation } from '@infra/databases/drizzle/repo
 import * as schema from '@infra/databases/drizzle/schema';
 import { InvestmentAccount } from '@modules/account/entities/InvestmentAccount';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
+import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import {
   makeCheckingAccount,
   makeCreditCard,
@@ -96,6 +99,8 @@ describe('balance evolution net worth series', () => {
   let balanceEvolutionService: BalanceEvolutionService;
   let monthSummaryService: FindMonthSummaryService;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -107,6 +112,7 @@ describe('balance evolution net worth series', () => {
     });
     const db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     moduleRef = await Test.createTestingModule({
       providers: [
@@ -119,6 +125,10 @@ describe('balance evolution net worth series', () => {
         {
           provide: AccountRepository,
           useClass: AccountRepositoryImplementation,
+        },
+        {
+          provide: CardInvoiceRepository,
+          useClass: CardInvoiceRepositoryImplementation,
         },
         {
           provide: CategoryRepository,
@@ -239,7 +249,7 @@ describe('balance evolution net worth series', () => {
   ): Promise<void> {
     const result = await createTransactionService.execute({
       workspaceId: seeded.workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
       categoryId: seeded.categoryId,
       title: `Net worth ${randomUUID()}`,
       status: TransactionStatus.COMPLETED,
@@ -291,11 +301,13 @@ describe('balance evolution net worth series', () => {
 
     const payment = await payCreditCardInvoiceService.execute({
       workspaceId: seeded.workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
       creditCardAccountId: cardId,
       sourceAccountId: checkingId,
       categoryId: seeded.categoryId,
       amount: 40_000,
+      month: 11,
+      year: 2026,
     } as PayInvoiceRequest);
     if (payment.isLeft()) throw payment.value;
   }
@@ -303,7 +315,7 @@ describe('balance evolution net worth series', () => {
   async function headlineNetWorthInReais(workspaceId: string): Promise<number> {
     const summary = await monthSummaryService.execute({
       workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
     });
     if (summary.isLeft()) throw summary.value;
 
@@ -320,7 +332,7 @@ describe('balance evolution net worth series', () => {
 
       const result = await balanceEvolutionService.execute({
         workspaceId: seeded.workspaceId,
-        sub: randomUUID(),
+        sub: authorId,
         period: '7d',
       });
       if (result.isLeft()) throw result.value;
@@ -333,13 +345,89 @@ describe('balance evolution net worth series', () => {
       expect(dailyNetWorth).toEqual(EXPECTED_DAILY_NET_WORTH);
     });
 
+    it('shows an account balance adjustment only from its date onward', async () => {
+      const seeded = await seedWorkspace(timezone);
+      const adjustmentId = randomUUID();
+      const outcome = await accountRepository.adjustBalance({
+        id: adjustmentId,
+        accountId: seeded.checkingId,
+        workspaceId: seeded.workspaceId,
+        actorId: authorId,
+        expectedBalanceCents: 100000,
+        targetBalanceCents: 125000,
+      });
+      expect(outcome.status).toBe('applied');
+      await drizzleService.db.execute(
+        sql`UPDATE balance_adjustments SET created_at = ${'2026-10-20T15:00:00Z'}::timestamptz WHERE id = ${adjustmentId}`,
+      );
+      const result = await balanceEvolutionService.execute({
+        workspaceId: seeded.workspaceId,
+        sub: authorId,
+        period: '7d',
+      });
+      if (result.isLeft()) throw result.value;
+      expect(
+        result.value.evolution.find((day) => day.date === '2026-10-19')
+          ?.balance,
+      ).toBe(1000);
+      expect(
+        result.value.evolution.find((day) => day.date === '2026-10-20')
+          ?.balance,
+      ).toBe(1250);
+      expect(
+        result.value.netWorth.find((day) => day.date === '2026-10-19')?.balance,
+      ).toBe(1300);
+      expect(
+        result.value.netWorth.find((day) => day.date === '2026-10-20')?.balance,
+      ).toBe(1550);
+    });
+
+    it('dates investment reductions in the workspace timezone without reporting expenses', async () => {
+      const seeded = await seedWorkspace(timezone);
+      const adjustmentId = randomUUID();
+      const outcome = await accountRepository.adjustBalance({
+        id: adjustmentId,
+        accountId: seeded.investmentId,
+        workspaceId: seeded.workspaceId,
+        actorId: authorId,
+        expectedBalanceCents: 50000,
+        targetBalanceCents: 40000,
+      });
+      expect(outcome.status).toBe('applied');
+      await drizzleService.db.execute(
+        sql`UPDATE balance_adjustments SET created_at = ${'2026-10-20T01:00:00Z'}::timestamptz WHERE id = ${adjustmentId}`,
+      );
+      const result = await balanceEvolutionService.execute({
+        workspaceId: seeded.workspaceId,
+        sub: authorId,
+        period: '7d',
+      });
+      if (result.isLeft()) throw result.value;
+      const adjustmentDay = timezone === 'UTC' ? '2026-10-20' : '2026-10-19';
+      const day = result.value.investments.find(
+        (item) => item.date === adjustmentDay,
+      );
+      expect(day).toMatchObject({
+        balance: 400,
+        income: 0,
+        expense: 0,
+        adjustment: -100,
+      });
+      expect(
+        result.value.investments.find((item) => item.date === '2026-10-18')
+          ?.balance,
+      ).toBe(500);
+      expect(result.value.evolution.at(-1)?.balance).toBe(1000);
+      expect(result.value.netWorth.at(-1)?.balance).toBe(1200);
+    });
+
     it('ends on the month-summary net worth', async () => {
       const seeded = await seedWorkspace(timezone);
       await seedActivity(seeded);
 
       const result = await balanceEvolutionService.execute({
         workspaceId: seeded.workspaceId,
-        sub: randomUUID(),
+        sub: authorId,
         period: '7d',
       });
       if (result.isLeft()) throw result.value;

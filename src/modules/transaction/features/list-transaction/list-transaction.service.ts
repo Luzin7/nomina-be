@@ -49,7 +49,7 @@ export class ListTransactionsService implements Service<
       cache: this.cache,
       key: buildCacheKey({
         route: 'transaction:list',
-        version: 'v1',
+        version: 'v2',
         workspaceId: request.workspaceId,
         generations: { ledger, category },
         parts: [

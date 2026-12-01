@@ -77,6 +77,12 @@ export type CompletedExpenseByLocalDayQuery = {
 
 export type CompletedExpenseOfDay = { day: number; totalCents: number };
 
+export type CompletedExpenseOfMonthDay = {
+  month: string;
+  day: number;
+  totalCents: number;
+};
+
 export type CategoryMapEntry = {
   name: string;
   type: TransactionType;
@@ -170,6 +176,10 @@ export abstract class BudgetRepository {
   abstract findCompletedExpenseByLocalDay(
     query: CompletedExpenseByLocalDayQuery,
   ): Promise<CompletedExpenseOfDay[]>;
+
+  abstract findCompletedExpenseByLocalMonthDay(
+    query: CompletedExpenseByLocalDayQuery,
+  ): Promise<CompletedExpenseOfMonthDay[]>;
 
   abstract findCategoryMap(
     workspaceId: string,

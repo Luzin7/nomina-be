@@ -633,6 +633,37 @@ describe('GetSpendableService', () => {
     expect(result.cashFreeCents).toBe(200000);
   });
 
+  it('does not reserve a closed invoice due after the monthly cycle', async () => {
+    now = new Date('2026-11-29T12:00:00.000Z');
+    given.accounts = [
+      checking(250000n),
+      makeCreditCard({ id: 'card-1', dueDay: 6, closingDaysBeforeDue: 10 }),
+    ];
+    given.spends['card-1|2026-10-28'] = 120000;
+    given.budgets['card-1'] = 50000;
+
+    const result = await run();
+
+    expect(result.obligationsCents).toBe(0);
+    expect(result.cashFreeCents).toBe(250000);
+    expect(result.cards[0].dueDate).toBe('2026-12-06');
+  });
+
+  it('reserves an overdue invoice but not the later invoice', async () => {
+    now = new Date('2026-11-29T12:00:00.000Z');
+    given.accounts = [
+      checking(100000n),
+      makeCreditCard({ id: 'card-1', dueDay: 6, closingDaysBeforeDue: 10 }),
+    ];
+    given.spends['card-1|2026-09-27'] = 40000;
+    given.spends['card-1|2026-10-28'] = 70000;
+
+    const result = await run();
+
+    expect(result.obligationsCents).toBe(40000);
+    expect(result.cashFreeCents).toBe(60000);
+  });
+
   it('edge: an unpaid previous bill keeps the current-cycle budget and headroom', async () => {
     given.cycle = 'half_month';
     given.accounts = [

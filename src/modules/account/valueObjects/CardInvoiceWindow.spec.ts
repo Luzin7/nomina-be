@@ -11,10 +11,16 @@ describe('cardInvoiceWindowOf', () => {
     });
 
     expect(
-      cardInvoiceWindowOf(card, calendar, '2026-10', '2026-10-20'),
+      cardInvoiceWindowOf({
+        card,
+        calendar,
+        key: '2026-10',
+        today: '2026-10-20',
+        timezone: 'UTC',
+      }),
     ).toEqual({
       accountId: 'card-1',
-      timezone: 'America/Sao_Paulo',
+      timezone: 'UTC',
       periodStart: '2026-09-11',
       periodEnd: '2026-10-10',
       today: '2026-10-20',

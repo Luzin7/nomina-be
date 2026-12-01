@@ -86,6 +86,7 @@ type DatedCardDraft = {
   calendar: InvoiceCalendar;
   current: InvoiceBounds;
   candidate: InvoiceBounds;
+  reservationCandidate: InvoiceBounds;
   keys: InvoiceKey[];
   windows: CardInvoiceWindow[];
   totals: CardInvoiceTotals[];
@@ -104,6 +105,7 @@ type CardDraftInput = {
   card: CreditCard;
   today: PlainDate;
   window: CycleWindow;
+  timezone: string;
 };
 
 type CardContext = {
@@ -112,12 +114,14 @@ type CardContext = {
   cashAccountIds: ReadonlySet<string>;
   today: PlainDate;
   window: CycleWindow;
+  timezone: string;
 };
 
 type CardPlansInput = CardContext & { cards: CreditCard[] };
 
 type CardResolutionInput = {
   draft: CardDraft;
+  window: CycleWindow;
   budgets: ReadonlyMap<string, CardCycleBudgetRecord>;
   spends: ReadonlyMap<string, number>;
   accounts: AnyAccount[];
@@ -182,7 +186,7 @@ export class GetSpendableService implements Service<
       cache: this.cache,
       key: buildCacheKey({
         route: 'spendable:get',
-        version: 'v2',
+        version: 'v3',
         workspaceId,
         generations: { ledger },
         parts: [cycle, today],
@@ -227,6 +231,7 @@ export class GetSpendableService implements Service<
           cashAccountIds,
           today,
           window,
+          timezone,
         }),
       ]);
 
@@ -333,8 +338,11 @@ export class GetSpendableService implements Service<
     cashAccountIds,
     today,
     window,
+    timezone,
   }: CardPlansInput): Promise<CardResolution[]> {
-    const drafts = cards.map((card) => this.draftOf({ card, today, window }));
+    const drafts = cards.map((card) =>
+      this.draftOf({ card, today, window, timezone }),
+    );
     const windows = drafts.flatMap((draft) => draft.windows);
     const totals =
       windows.length === 0
@@ -364,17 +372,29 @@ export class GetSpendableService implements Service<
           accountId: card.id,
           periodStart: current.periodStart,
           periodEnd: current.periodEnd,
-          timezone: card.timezone,
+          timezone,
         })),
       ),
     ]);
 
     return withTotals.map((draft) =>
-      this.resolutionOf({ draft, budgets, spends, accounts, cashAccountIds }),
+      this.resolutionOf({
+        draft,
+        window,
+        budgets,
+        spends,
+        accounts,
+        cashAccountIds,
+      }),
     );
   }
 
-  private draftOf({ card, today, window }: CardDraftInput): CardDraft {
+  private draftOf({
+    card,
+    today,
+    window,
+    timezone,
+  }: CardDraftInput): CardDraft {
     const dueDay = card.dueDay;
     if (!isUsableDueDay(dueDay))
       return {
@@ -390,19 +410,23 @@ export class GetSpendableService implements Service<
     });
     const current = calendar.bounds(calendar.invoiceKeyFor(today));
     const candidate = openInvoiceOf(calendar, current, window);
-    const keys =
-      candidate.key !== current.key
-        ? [candidate.key, current.key]
-        : [current.key];
+    const reservationCandidate =
+      candidate.dueDate <= window.endDate
+        ? candidate
+        : calendar.bounds(calendar.previousKey(candidate.key));
+    const keys = [
+      ...new Set([reservationCandidate.key, candidate.key, current.key]),
+    ];
 
     return {
       card,
       calendar,
       current,
       candidate,
+      reservationCandidate,
       keys,
       windows: keys.map((key) =>
-        cardInvoiceWindowOf(card, calendar, key, today),
+        cardInvoiceWindowOf({ card, calendar, key, today, timezone }),
       ),
       totals: [],
     };
@@ -410,6 +434,7 @@ export class GetSpendableService implements Service<
 
   private resolutionOf({
     draft,
+    window,
     budgets,
     spends,
     accounts,
@@ -418,7 +443,8 @@ export class GetSpendableService implements Service<
     if ('undated' in draft)
       return { card: null, undated: draft.undated, invoiceCents: 0 };
 
-    const { card, current, candidate, keys, totals } = draft;
+    const { card, current, candidate, reservationCandidate, keys, totals } =
+      draft;
 
     const statementOf = (key: InvoiceKey) =>
       buildInvoiceStatementFromTotals(totals[keys.indexOf(key)]);
@@ -439,10 +465,10 @@ export class GetSpendableService implements Service<
             limitCents: budget.limitCents,
             spendCents,
           });
-    const stillOwed = payable.key === candidate.key;
+    const stillOwed = reservationCandidate.dueDate <= window.endDate;
     const invoiceCents =
       stillOwed && this.fundsFromCash(card, accounts, cashAccountIds)
-        ? Number(statementOf(payable.key).remaining)
+        ? Number(statementOf(reservationCandidate.key).remaining)
         : 0;
 
     return { card: headroom, undated: null, invoiceCents };

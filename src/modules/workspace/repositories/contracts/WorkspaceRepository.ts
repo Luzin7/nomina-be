@@ -3,6 +3,13 @@ import { Category } from '@modules/category/entities/Category';
 import { Workspace } from '@modules/workspace/entities/Workspace';
 import { WorkspaceUser } from '@modules/workspace/entities/WorkspaceUser';
 
+export interface WorkspaceMemberSummary {
+  id: string;
+  name: string;
+  avatarUrl: string | null;
+  role: UserRole;
+}
+
 export abstract class WorkspaceRepository {
   abstract create(workspace: Workspace): Promise<Workspace>;
   abstract createWithOwnerAndAccount(
@@ -25,6 +32,7 @@ export abstract class WorkspaceRepository {
       workspace: Workspace;
       role: UserRole;
       isDefault: boolean;
+      members: WorkspaceMemberSummary[];
     }>;
     total: number;
   }>;

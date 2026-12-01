@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import {
   BalanceMovementCause,
   TransactionStatus,
@@ -82,6 +83,8 @@ describe('backfill and reconcile after balance writes', () => {
   let setTransactionStatusService: SetTransactionStatusService;
   let reconcileService: ReconcileBalancesJobService;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -93,6 +96,7 @@ describe('backfill and reconcile after balance writes', () => {
     });
     const db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     moduleRef = await Test.createTestingModule({
       providers: [
@@ -210,7 +214,7 @@ describe('backfill and reconcile after balance writes', () => {
   }): Promise<string> {
     const title = `Write ${randomUUID()}`;
     const result = await createTransactionService.execute({
-      sub: randomUUID(),
+      sub: authorId,
       date: TRANSACTION_DATE,
       title,
       ...params,
@@ -294,7 +298,7 @@ describe('backfill and reconcile after balance writes', () => {
         const updated = await setTransactionStatusService.execute({
           transactionId,
           workspaceId: seed.workspaceId,
-          sub: randomUUID(),
+          sub: authorId,
           status: TransactionStatus.COMPLETED,
         } as SetStatusRequest);
         if (updated.isLeft()) throw updated.value;

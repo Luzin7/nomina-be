@@ -1,10 +1,12 @@
 import {
   AccountType,
+  BalanceMovementCause,
   RecurrenceFrequency,
   TransactionStatus,
   TransactionType,
 } from '@constants/enums';
 import { DEFAULT_TIMEZONE } from '@constants/timezone';
+import { eq } from 'drizzle-orm';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import * as schema from '@infra/databases/drizzle/schema';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
@@ -86,9 +88,9 @@ describe('month projection repository against a real postgres', () => {
           connection: { TimeZone: sessionTimeZone },
         });
         db = drizzle(queryClient, { schema });
-        repository = new MonthProjectionRepositoryImplementation({
-          db,
-        } as unknown as DrizzleService);
+        repository = new MonthProjectionRepositoryImplementation(
+          new DrizzleService(db),
+        );
       });
 
       afterAll(async () => {
@@ -168,6 +170,68 @@ describe('month projection repository against a real postgres', () => {
           currentMonthStart: CURRENT_MONTH_START,
         });
       }
+
+      it('sums only the unpaid portion of overdue cash expenses', async () => {
+        const ws = await seedWorkspace();
+        const other = await seedWorkspace();
+        const cardId = randomUUID();
+        await db.insert(schema.accounts).values({
+          id: cardId,
+          workspaceId: ws.workspaceId,
+          name: 'Card',
+          type: AccountType.CREDIT_CARD,
+        });
+        const overdue = makeRow({
+          ...ws,
+          amount: 40000,
+          status: TransactionStatus.PENDING,
+          date: new Date('2026-09-20T15:00:00Z'),
+        });
+        await db.insert(schema.transactions).values([
+          overdue,
+          makeRow({
+            ...ws,
+            amount: 5000,
+            status: TransactionStatus.PENDING,
+            date: new Date('2026-10-01T02:59:00Z'),
+          }),
+          makeRow({
+            ...ws,
+            amount: 9000,
+            status: TransactionStatus.PENDING,
+            date: new Date('2026-10-01T03:00:00Z'),
+          }),
+          makeRow({
+            ...ws,
+            accountId: cardId,
+            amount: 20000,
+            status: TransactionStatus.PENDING,
+            date: IN_SEPTEMBER,
+          }),
+          makeRow({
+            ...other,
+            amount: 50000,
+            status: TransactionStatus.PENDING,
+            date: IN_SEPTEMBER,
+          }),
+        ]);
+        await db.insert(schema.balanceMovements).values({
+          workspaceId: ws.workspaceId,
+          accountId: ws.accountId,
+          transactionId: overdue.id,
+          cause: BalanceMovementCause.STATUS_CHANGED,
+          delta: -10000,
+          balanceAfter: 0,
+        });
+
+        const total = await repository.sumOverduePendingCashExpenses({
+          workspaceId: ws.workspaceId,
+          timezone: DEFAULT_TIMEZONE,
+          currentMonthDay: '2026-10-01',
+        });
+
+        expect(total).toBe(35000);
+      });
 
       describe('findMonthLedger', () => {
         it('should return an empty ledger for a workspace without rows', async () => {
@@ -524,6 +588,19 @@ describe('month projection repository against a real postgres', () => {
       });
 
       describe('findActiveRecurringRules', () => {
+        it('uses the workspace timezone for projected recurring rules', async () => {
+          const ws = await seedWorkspace();
+          await db
+            .update(schema.accounts)
+            .set({ timezone: 'Pacific/Auckland' })
+            .where(eq(schema.accounts.id, ws.accountId));
+          await db.insert(schema.recurringTransactions).values(makeRule(ws));
+          const [rule] = await repository.findActiveRecurringRules(
+            ws.workspaceId,
+            MARCH,
+          );
+          expect(rule.timezone).toBe(DEFAULT_TIMEZONE);
+        });
         it('should return only active income and expense rules that overlap the month', async () => {
           const ws = await seedWorkspace();
           const active = makeRule(ws);
@@ -578,6 +655,9 @@ describe('month projection repository against a real postgres', () => {
 
           expect(snapshot).toEqual({
             id: rule.id,
+            accountId: ws.accountId,
+            accountType: AccountType.CHECKING,
+            cardDueDay: null,
             type: TransactionType.EXPENSE,
             categoryId: rule.categoryId,
             amount: 5_000,

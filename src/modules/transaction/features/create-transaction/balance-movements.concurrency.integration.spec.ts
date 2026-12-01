@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import { BALANCE_BACKFILL_ACTOR } from '@constants/actors';
 import {
   BalanceMovementCause,
@@ -9,6 +10,7 @@ import { RedisService } from '@infra/cache/redis/RedisService';
 import { DRIZZLE_TOKEN } from '@infra/databases/drizzle/drizzle.provider';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { AccountRepositoryImplementation } from '@infra/databases/drizzle/repositories/account.repository';
+import { CardInvoiceRepositoryImplementation } from '@infra/databases/drizzle/repositories/card-invoice.repository';
 import { CategoryRepositoryImplementation } from '@infra/databases/drizzle/repositories/category.repository';
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
 import { WorkspaceRepositoryImplementation } from '@infra/databases/drizzle/repositories/workspace.repository';
@@ -18,6 +20,7 @@ import {
   makeCreditCard,
 } from '@modules/account/test-helpers/mock-factories';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
+import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import { Category } from '@modules/category/entities/Category';
 import { CategoryRepository } from '@modules/category/repositories/contracts/CategoryRepository';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
@@ -83,6 +86,8 @@ describe('balance movements written with the balance update', () => {
   let updateTransactionService: UpdateTransactionService;
   let payCreditCardInvoiceService: PayCreditCardInvoiceService;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -94,6 +99,7 @@ describe('balance movements written with the balance update', () => {
     });
     const db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     moduleRef = await Test.createTestingModule({
       providers: [
@@ -106,6 +112,10 @@ describe('balance movements written with the balance update', () => {
         {
           provide: AccountRepository,
           useClass: AccountRepositoryImplementation,
+        },
+        {
+          provide: CardInvoiceRepository,
+          useClass: CardInvoiceRepositoryImplementation,
         },
         {
           provide: CategoryRepository,
@@ -216,7 +226,7 @@ describe('balance movements written with the balance update', () => {
     accountId: string,
     categoryId: string,
     amount: bigint,
-    sub: string = randomUUID(),
+    sub: string = authorId,
   ): Promise<string> {
     const title = `Ledger expense ${randomUUID()}`;
     const result = await createTransactionService.execute({
@@ -241,7 +251,7 @@ describe('balance movements written with the balance update', () => {
     destinationAccountId: string,
     categoryId: string,
     amount: bigint,
-    sub: string = randomUUID(),
+    sub: string = authorId,
   ): Promise<string> {
     const title = `Ledger transfer ${randomUUID()}`;
     const result = await createTransactionService.execute({
@@ -290,7 +300,7 @@ describe('balance movements written with the balance update', () => {
 
     const result = await createTransactionService.execute({
       workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
       accountId,
       categoryId,
       title,
@@ -341,7 +351,7 @@ describe('balance movements written with the balance update', () => {
     const deleted = await deleteTransactionService.execute({
       transactionId,
       workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
     } as DeleteRequest);
     if (deleted.isLeft()) throw deleted.value;
 
@@ -372,7 +382,7 @@ describe('balance movements written with the balance update', () => {
       const updated = await setTransactionStatusService.execute({
         transactionId,
         workspaceId,
-        sub: randomUUID(),
+        sub: authorId,
         status,
       } as SetStatusRequest);
       if (updated.isLeft()) throw updated.value;
@@ -414,7 +424,7 @@ describe('balance movements written with the balance update', () => {
     const deleted = await deleteTransactionService.execute({
       transactionId: deletedTransactionId,
       workspaceId,
-      sub: randomUUID(),
+      sub: authorId,
     } as DeleteRequest);
     if (deleted.isLeft()) throw deleted.value;
 
@@ -577,7 +587,7 @@ describe('balance movements written with the balance update', () => {
         label: 'INVOICE_PAID',
         cause: BalanceMovementCause.INVOICE_PAID,
         actorId: randomUUID(),
-        arrange: async ({ workspaceId, accountId }, actorId) => {
+        arrange: async ({ workspaceId, accountId, categoryId }, actorId) => {
           const creditCardAccountId = randomUUID();
           await accountRepository.createWithOpeningMovement(
             makeCreditCard({
@@ -589,12 +599,21 @@ describe('balance movements written with the balance update', () => {
             BALANCE_BACKFILL_ACTOR,
           );
 
+          await createExpense(
+            workspaceId,
+            creditCardAccountId,
+            categoryId,
+            AMOUNT,
+          );
+
           const payment = await payCreditCardInvoiceService.execute({
             workspaceId,
             sub: actorId,
             creditCardAccountId,
             sourceAccountId: accountId,
             amount: Number(AMOUNT),
+            month: 2,
+            year: 2024,
           } as PayInvoiceRequest);
           if (payment.isLeft()) throw payment.value;
 
@@ -662,6 +681,9 @@ describe('balance movements written with the balance update', () => {
       async ({ cause, actorId, arrange }) => {
         const seed = await seedWorkspace();
 
+        if (actorId !== BALANCE_BACKFILL_ACTOR) {
+          await seedUser(drizzleService.db, actorId);
+        }
         const movements = await arrange(seed, actorId);
         const movement = movements.find((row) => row.cause === cause);
 

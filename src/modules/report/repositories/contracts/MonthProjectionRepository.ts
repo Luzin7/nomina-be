@@ -16,6 +16,12 @@ export type MonthLedgerQuery = {
 export abstract class MonthProjectionRepository {
   abstract findMonthLedger(query: MonthLedgerQuery): Promise<LedgerMonth[]>;
 
+  abstract sumOverduePendingCashExpenses(input: {
+    workspaceId: string;
+    timezone: string;
+    currentMonthDay: string;
+  }): Promise<number>;
+
   abstract findActiveRecurringRules(
     workspaceId: string,
     month: DateRange,

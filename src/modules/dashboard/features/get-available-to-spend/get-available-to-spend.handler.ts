@@ -81,6 +81,7 @@ type InsightContext = Request & {
   budget: BudgetStatusResponse;
   figure: SpendableFigure;
   today: string;
+  timezone: string;
 };
 
 const isDegradedPlan = (plan: ResolvedMonthPlan): boolean =>
@@ -135,13 +136,13 @@ export class GetAvailableToSpendService implements Service<
       cache: this.cache,
       key: buildCacheKey({
         route: 'dashboard:available-to-spend',
-        version: 'v10',
+        version: 'v14',
         workspaceId,
         generations: { ledger, goal, category },
         parts: [today, cycle ?? 'unset'],
       }),
       ttlSeconds: LEDGER_LIVE_CACHE_TTL_SECONDS,
-      load: () => this.compute(request, today, cycle),
+      load: () => this.compute(request, { today, cycle, timezone }),
       ttlFor: ({ degraded }) =>
         degraded ? DEGRADED_CACHE_TTL_SECONDS : LEDGER_LIVE_CACHE_TTL_SECONDS,
     });
@@ -152,8 +153,11 @@ export class GetAvailableToSpendService implements Service<
 
   private async compute(
     { workspaceId, sub }: Request,
-    today: string,
-    cycle: string | null,
+    {
+      today,
+      cycle,
+      timezone,
+    }: { today: string; cycle: string | null; timezone: string },
   ): Promise<Either<Error, ComputedAvailableToSpend>> {
     const [year, month] = today.split('-').map(Number);
     const daysRemaining = CycleWindow.of(
@@ -206,6 +210,7 @@ export class GetAvailableToSpendService implements Service<
       budget: budget.value,
       figure,
       today,
+      timezone,
     });
 
     this.logger.log(
@@ -292,6 +297,7 @@ export class GetAvailableToSpendService implements Service<
     sub,
     budget,
     today,
+    timezone,
   }: InsightContext): InsightSource[] {
     return [
       {
@@ -303,7 +309,12 @@ export class GetAvailableToSpendService implements Service<
       {
         code: 'CARD_BILL_DUE',
         resolve: () =>
-          this.cardBillDueInsight.execute({ workspaceId, sub, today }),
+          this.cardBillDueInsight.execute({
+            workspaceId,
+            sub,
+            today,
+            timezone,
+          }),
       },
       {
         code: 'PROJECTION_SHORTFALL',

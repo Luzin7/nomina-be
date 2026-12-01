@@ -29,6 +29,10 @@ const createRecurringTransactionSchema = z
     startDate: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/, 'Formato deve ser YYYY-MM-DD'),
+    firstOccurrenceDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional(),
     endDate: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/, 'Formato deve ser YYYY-MM-DD')

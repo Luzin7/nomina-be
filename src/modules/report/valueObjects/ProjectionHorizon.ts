@@ -4,8 +4,12 @@ import type {
   MonthProjection,
   RecurringRuleSnapshot,
 } from '@modules/report/valueObjects/MonthProjection';
-import type { LedgerMonth } from '@modules/report/valueObjects/ProjectionRules';
+import type {
+  LedgerMonth,
+  PlainExpense,
+} from '@modules/report/valueObjects/ProjectionRules';
 import type { PeriodTotals } from '@modules/report/valueObjects/MonthSummary';
+import type { ProjectedCardInvoices } from '@modules/report/services/project-card-invoices.service';
 import { nextOccurrenceAfter } from '@utils/installmentSchedule';
 import { addZoned, formatZoned, type ZonedFormat } from '@utils/zonedCalendar';
 
@@ -52,6 +56,8 @@ export type HorizonBundle = {
   asOf: Date;
   timezone: string;
   openingBalanceCents: number;
+  overdueCashExpenseCents: number;
+  cardInvoices: ProjectedCardInvoices;
   ledger: LedgerMonth[];
   recurringRules: RecurringRuleSnapshot[];
   pendingInstallments: PendingInstallment[];
@@ -81,6 +87,7 @@ export type HorizonMonth = {
     recurringNotYetGenerated: PeriodTotals;
     fixedBillsDueCents: number;
     variableRemainingCents: number;
+    cardInvoicesDueCents: number;
   };
   pendingInstallments: HorizonMonthInstallment[];
   plan: HorizonMonthPlan;
@@ -100,6 +107,10 @@ type ProjectMonthRequest = {
   realized: PeriodTotals;
   ledger: LedgerMonth[];
   recurringRules: RecurringRuleSnapshot[];
+  overdueCashExpenseCents?: number;
+  scheduledExpenseAdjustmentCents?: number;
+  excludeCardRecurring?: boolean;
+  cardInvoiceExpenses?: PlainExpense[];
 };
 
 const pureDateAdder = {
@@ -167,6 +178,10 @@ export const projectMonth = ({
   realized,
   ledger,
   recurringRules,
+  overdueCashExpenseCents,
+  scheduledExpenseAdjustmentCents,
+  excludeCardRecurring,
+  cardInvoiceExpenses,
 }: ProjectMonthRequest): MonthProjection =>
   projectMonthEnd({
     month,
@@ -177,6 +192,10 @@ export const projectMonth = ({
     realized,
     ledger,
     recurringRules,
+    overdueCashExpenseCents,
+    scheduledExpenseAdjustmentCents,
+    excludeCardRecurring,
+    cardInvoiceExpenses,
     nextOccurrence: stepOccurrence,
   });
 
@@ -240,18 +259,22 @@ const toPlan = (snapshot: PlanSnapshot | null): HorizonMonthPlan =>
 type MonthSource = {
   month: HorizonMonthWindow;
   current: boolean;
+  priorInsufficient: boolean;
   realized: PeriodTotals;
   ledgerEntry: LedgerMonth | undefined;
   installments: HorizonMonthInstallment[];
   plan: PlanSnapshot | null;
   projection: MonthProjection;
+  cardInvoicesDueCents: number;
 };
 
 const isInsufficient = (
   source: MonthSource,
   recurringRules: RecurringRuleSnapshot[],
 ): boolean => {
+  if (source.priorInsufficient) return true;
   if (source.current) return false;
+  if (source.cardInvoicesDueCents > 0) return false;
   if (source.projection.hasHistory) return false;
   if (hasLedgerActivity(source.ledgerEntry)) return false;
   if (source.plan !== null) return false;
@@ -266,7 +289,7 @@ const buildMonth = (
 ): HorizonMonth => {
   const { projection } = source;
   const inflowCents = projection.expectedIncome;
-  const outflowCents = projection.expectedExpense;
+  const outflowCents = projection.expectedExpense + source.cardInvoicesDueCents;
   const netCents = inflowCents - outflowCents;
   const insufficient = isInsufficient(source, recurringRules);
 
@@ -284,6 +307,7 @@ const buildMonth = (
       recurringNotYetGenerated: projection.recurringNotYetGenerated,
       fixedBillsDueCents: projection.fixedBillsDue,
       variableRemainingCents: projection.variableRemaining,
+      cardInvoicesDueCents: source.cardInvoicesDueCents,
     },
     pendingInstallments: source.installments,
     plan: toPlan(source.plan),
@@ -311,9 +335,13 @@ export const projectHorizon = (bundle: HorizonBundle): HorizonProjection => {
 
   for (const month of bundle.months) {
     const ledgerEntry = findLedgerMonth(bundle.ledger, month.key);
+    const cardInvoicesDueCents = bundle.cardInvoices.due[month.key] ?? 0;
     const realized: PeriodTotals = {
       totalIncome: ledgerEntry?.totalIncome ?? 0,
-      totalExpense: ledgerEntry?.totalExpense ?? 0,
+      totalExpense:
+        (ledgerEntry?.totalExpense ?? 0) -
+        (ledgerEntry?.completedCardExpense ?? 0) +
+        (ledgerEntry?.completedCardPayment ?? 0),
     };
     const projection = projectMonth({
       month,
@@ -322,19 +350,27 @@ export const projectHorizon = (bundle: HorizonBundle): HorizonProjection => {
       realized,
       ledger: bundle.ledger,
       recurringRules: bundle.recurringRules,
+      overdueCashExpenseCents:
+        month.key === currentMonthKey ? bundle.overdueCashExpenseCents : 0,
+      scheduledExpenseAdjustmentCents: -(ledgerEntry?.pendingCardExpense ?? 0),
+      excludeCardRecurring: true,
+      cardInvoiceExpenses: bundle.cardInvoices.bills[month.key] ?? [],
     });
 
-    endBalanceCents += postAnchorDeltaCents(projection, realized);
+    endBalanceCents +=
+      postAnchorDeltaCents(projection, realized) - cardInvoicesDueCents;
     months.push(
       buildMonth(
         {
           month,
           current: month.key === currentMonthKey,
+          priorInsufficient: months.at(-1)?.status === 'insufficient',
           realized,
           ledgerEntry,
           installments: installmentsByMonth.get(month.key) ?? [],
           plan: findPlan(bundle.budgetSnapshots, month.key),
           projection,
+          cardInvoicesDueCents,
         },
         bundle.recurringRules,
         endBalanceCents,

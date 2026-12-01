@@ -123,6 +123,7 @@ describe('AutoPayCardInvoicesJobService', () => {
     const summary = await runWith([makeCandidate()]);
 
     expect(payInvoice.execute).toHaveBeenCalledWith({
+      automated: true,
       workspaceId: 'ws-1',
       sub: 'system:auto-pay-card-invoices',
       creditCardAccountId: 'card-1',

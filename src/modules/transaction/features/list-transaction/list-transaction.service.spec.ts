@@ -1,5 +1,6 @@
 import { InMemoryCacheProvider } from '@shared/cache/test-helpers/in-memory-cache';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
+import { makeTransaction } from '@modules/transaction/test-helpers/mock-factories';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
@@ -163,5 +164,39 @@ describe('ListTransactionsService', () => {
         endDate!.getTime(),
       );
     });
+  });
+
+  it('caches under transaction:list v2 and preserves createdBy and createdByName on cache hit', async () => {
+    const cache = new InMemoryCacheProvider();
+    const setSpy = jest.spyOn(cache, 'set');
+    const cachedService = new ListTransactionsService(
+      transactionRepository,
+      dateProvider,
+      workspaceTimezone,
+      cache,
+    );
+    transactionRepository.listTransactionsByWorkspaceId.mockResolvedValue({
+      transactions: [
+        makeTransaction({ createdBy: 'user-1', createdByName: 'Maria' }),
+      ],
+      total: 1,
+    });
+
+    await cachedService.execute(makeRequest());
+    const second = await cachedService.execute(makeRequest());
+
+    expect(
+      transactionRepository.listTransactionsByWorkspaceId,
+    ).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenCalledWith(
+      expect.stringContaining('transaction:list:v2:'),
+      expect.any(String),
+      expect.any(Number),
+    );
+    expect(second.isRight()).toBe(true);
+    if (second.isRight()) {
+      expect(second.value.transactions[0].createdBy).toBe('user-1');
+      expect(second.value.transactions[0].createdByName).toBe('Maria');
+    }
   });
 });

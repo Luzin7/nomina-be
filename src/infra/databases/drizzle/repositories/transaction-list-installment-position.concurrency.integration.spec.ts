@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import {
   AccountType,
   RecurrenceFrequency,
@@ -89,6 +90,8 @@ describe('transaction list installment position against a real postgres', () => 
   let generationJob: GenerateRecurringTransactionsJobService;
   let accountRepository: AccountRepositoryImplementation;
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -99,6 +102,7 @@ describe('transaction list installment position against a real postgres', () => 
     });
     db = drizzle(queryClient, { schema });
     await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(db);
 
     const drizzleService = {
       db,
@@ -179,7 +183,7 @@ describe('transaction list installment position against a real postgres', () => 
   async function purchaseInstallments(purchaseDate: string) {
     const seed = await seedWorkspace();
     const result = await purchaseService.execute({
-      sub: randomUUID(),
+      sub: authorId,
       workspaceId: seed.workspaceId,
       accountId: seed.accountId,
       categoryId: seed.categoryId,
@@ -256,6 +260,19 @@ describe('transaction list installment position against a real postgres', () => 
 
     expect(Object.keys(positions)).toHaveLength(INSTALLMENTS);
     expect(positions['2026-10-15']).toEqual([3, INSTALLMENTS]);
+  });
+
+  it('numbers installments using the workspace timezone across daylight saving', async () => {
+    const seed = await seedRuleWithRows({ installmentCount: 12 }, [
+      '2026-08-01T03:00:00Z',
+      '2027-02-01T03:00:00Z',
+    ]);
+    await db
+      .update(schema.accounts)
+      .set({ timezone: 'America/Santiago' })
+      .where(eq(schema.accounts.id, seed.accountId));
+    const positions = await positionsByDay(seed.workspaceId);
+    expect(positions['2027-02-01']).toEqual([7, 12]);
   });
 
   it('should keep the position of the remaining rows when one installment is deleted', async () => {

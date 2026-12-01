@@ -49,7 +49,6 @@ export class CreateTransactionService implements Service<
   async execute(request: Request): Promise<Either<Error, Transaction>> {
     const accountsResult = await this.validateAndFetchAccounts(request);
     if (accountsResult.isLeft()) return left(accountsResult.value);
-    const { account } = accountsResult.value;
 
     const categoryResult = await this.resolveCategoryId(request);
     if (categoryResult.isLeft()) return left(categoryResult.value);
@@ -58,7 +57,7 @@ export class CreateTransactionService implements Service<
     const { transactionDate, resolvedStatus } = this.resolveDateAndStatus(
       request.date,
       request.status,
-      account.timezone,
+      await this.workspaceTimezone.execute(request.workspaceId),
     );
 
     const transactionOrError = Transaction.create({
@@ -73,6 +72,7 @@ export class CreateTransactionService implements Service<
       type: request.type,
       status: resolvedStatus,
       recurringId: null,
+      createdBy: request.sub,
     });
     if (transactionOrError.isLeft()) return left(transactionOrError.value);
     const transaction = transactionOrError.value;

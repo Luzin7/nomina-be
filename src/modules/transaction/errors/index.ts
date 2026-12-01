@@ -38,6 +38,12 @@ export class StartDateCannotBeTodayOrPastError extends BusinessRuleDomainError {
   }
 }
 
+export class FirstOccurrenceMustBeTodayError extends BusinessRuleDomainError {
+  constructor() {
+    super('A primeira ocorrência deve ser hoje e usar um valor fixo.');
+  }
+}
+
 export class EndDateMustBeInTheFutureError extends BusinessRuleDomainError {
   constructor() {
     super('A data de término deve ser no futuro.');

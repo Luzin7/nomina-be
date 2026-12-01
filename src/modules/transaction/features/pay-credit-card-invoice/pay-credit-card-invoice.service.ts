@@ -6,10 +6,13 @@ import {
   AccountNotFoundError,
   CreditCardCycleNotConfiguredError,
   InvalidAccountError,
+  PaymentExceedsInvoiceBalanceError,
 } from '@modules/account/errors';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
-import { allocateInvoice } from '@modules/account/valueObjects/InvoiceAllocation';
+import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import { InvoiceCalendar } from '@modules/account/valueObjects/InvoiceCalendar';
+import { cardInvoiceWindowOf } from '@modules/account/valueObjects/CardInvoiceWindow';
+import { buildInvoiceStatementFromTotals } from '@modules/account/valueObjects/InvoiceStatement';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 import { Transaction } from '@modules/transaction/entities/Transaction';
 import {
@@ -25,9 +28,14 @@ import { invalidateMonthReads } from '@shared/cache/report-cache';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { Either, left, right } from '@shared/core/errors/Either';
 import { PayCreditCardInvoiceRequest } from './pay-credit-card-invoice.dto';
+import { createHash } from 'node:crypto';
 
 type Request = PayCreditCardInvoiceRequest &
-  TokenPayloadBase & { creditCardAccountId: string };
+  TokenPayloadBase & {
+    creditCardAccountId: string;
+    automated?: true;
+    idempotencyKey?: string;
+  };
 
 @Injectable()
 export class PayCreditCardInvoiceService implements Service<
@@ -41,6 +49,7 @@ export class PayCreditCardInvoiceService implements Service<
     private readonly dateProvider: DateProvider,
     private readonly workspaceTimezone: GetWorkspaceTimezoneService,
     private readonly cacheProvider: CacheProvider,
+    private readonly cardInvoiceRepository: CardInvoiceRepository,
   ) {}
 
   private async validateSourceAccount({
@@ -97,25 +106,17 @@ export class PayCreditCardInvoiceService implements Service<
 
     const amountBigInt = BigInt(props.amount);
     const now = this.dateProvider.now();
-    const today = this.dateProvider.startOfDay(now, creditCardAccount.timezone);
+    const workspaceTimeZone = await this.workspaceTimezone.execute(
+      props.workspaceId,
+    );
+    const today = this.dateProvider.startOfDay(now, workspaceTimeZone);
     const paidAt = this.dateProvider.format(
       now,
       'DD/MM/YYYY - HH:mm:ss',
-      creditCardAccount.timezone,
+      workspaceTimeZone,
     );
 
-    const invoiceKey = allocateInvoice({
-      calendar: new InvoiceCalendar({
-        closingDaysBeforeDue: creditCardAccount.closingDaysBeforeDue,
-        dueDay,
-      }),
-      paymentDate: this.dateProvider.format(
-        now,
-        'YYYY-MM-DD',
-        creditCardAccount.timezone,
-      ),
-      explicitTarget: this.explicitInvoiceKey(props),
-    });
+    const invoiceKey = `${props.year}-${String(props.month).padStart(2, '0')}`;
 
     const transactionOrError = Transaction.create({
       workspaceId: props.workspaceId,
@@ -132,15 +133,46 @@ export class PayCreditCardInvoiceService implements Service<
       status: TransactionStatus.COMPLETED,
       invoicePeriodMonth: Number(invoiceKey.slice(5, 7)),
       invoicePeriodYear: Number(invoiceKey.slice(0, 4)),
+      createdBy: props.automated ? null : props.sub,
     });
 
     if (transactionOrError.isLeft()) return left(transactionOrError.value);
     const transaction = transactionOrError.value;
+    const localToday = this.dateProvider.format(
+      now,
+      'YYYY-MM-DD',
+      workspaceTimeZone,
+    );
 
     const persisted = await this.transactionRepository.createWithBalanceUpdate(
       transaction,
       (lockedAccounts) => this.applyPaymentEffects(lockedAccounts, transaction),
-      { cause: BalanceMovementCause.INVOICE_PAID, actorId: props.sub },
+      {
+        cause: BalanceMovementCause.INVOICE_PAID,
+        actorId: props.sub,
+        ...(props.idempotencyKey
+          ? {
+              invoicePaymentKeyHash: createHash('sha256')
+                .update(
+                  JSON.stringify([
+                    'invoice-payment',
+                    props.workspaceId,
+                    props.sub,
+                    props.idempotencyKey,
+                  ]),
+                )
+                .digest('hex'),
+            }
+          : {}),
+        validate: (accounts) =>
+          this.validateInvoiceAmount({
+            accounts,
+            transaction,
+            invoiceKey,
+            today: localToday,
+            timezone: workspaceTimeZone,
+          }),
+      },
     );
     if (persisted.isLeft()) return left(persisted.value);
 
@@ -152,6 +184,49 @@ export class PayCreditCardInvoiceService implements Service<
     );
 
     return right(transaction);
+  }
+
+  private async validateInvoiceAmount({
+    accounts,
+    transaction,
+    invoiceKey,
+    today,
+    timezone,
+  }: {
+    accounts: Map<string, AnyAccount>;
+    transaction: Transaction;
+    invoiceKey: string;
+    today: string;
+    timezone: string;
+  }): Promise<Either<Error, void>> {
+    const card =
+      transaction.destinationAccountId &&
+      accounts.get(transaction.destinationAccountId);
+    if (!(card instanceof CreditCard)) return left(new AccountNotFoundError());
+    if (card.dueDay === null)
+      return left(new CreditCardCycleNotConfiguredError());
+
+    const calendar = new InvoiceCalendar({
+      dueDay: card.dueDay,
+      closingDaysBeforeDue: card.closingDaysBeforeDue,
+    });
+    const window = cardInvoiceWindowOf({
+      card,
+      calendar,
+      key: invoiceKey,
+      today,
+      timezone,
+    });
+    const [totals] = await this.cardInvoiceRepository.findTotals(
+      transaction.workspaceId,
+      [window],
+    );
+    if (
+      transaction.amount > buildInvoiceStatementFromTotals(totals).remaining
+    ) {
+      return left(new PaymentExceedsInvoiceBalanceError());
+    }
+    return right(undefined);
   }
 
   private async touchedMonths(
@@ -212,10 +287,5 @@ export class PayCreditCardInvoiceService implements Service<
         ],
       ]),
     );
-  }
-
-  private explicitInvoiceKey(props: Request): string | undefined {
-    if (!props.month || !props.year) return undefined;
-    return `${props.year}-${String(props.month).padStart(2, '0')}`;
   }
 }

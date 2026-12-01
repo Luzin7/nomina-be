@@ -56,6 +56,8 @@ import { TransactionMapper } from '../mappers/transaction.mapper';
 import { instantOf, localDayIn } from '@infra/databases/drizzle/sql-helpers';
 import * as schema from '../schema';
 import { ensureEntityId } from './ensure-entity-id';
+import { InvoicePaymentAlreadyProcessedError } from '@modules/transaction/errors/InvoicePaymentAlreadyProcessedError';
+import { RecurringCreationAlreadyProcessedError } from '@modules/transaction/errors/RecurringCreationAlreadyProcessedError';
 import {
   installmentCountSql,
   installmentNumberSql,
@@ -84,13 +86,25 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
   }
 
   async findUniqueById(id: string): Promise<Transaction | null> {
-    const [transaction] = await this.drizzle.db
-      .select()
+    const [row] = await this.drizzle.db
+      .select({
+        transaction: schema.transactions,
+        createdByName: schema.users.name,
+      })
       .from(schema.transactions)
+      .leftJoin(
+        schema.users,
+        eq(schema.users.id, schema.transactions.createdBy),
+      )
       .where(eq(schema.transactions.id, id))
       .limit(1);
 
-    return transaction ? TransactionMapper.toDomain(transaction) : null;
+    if (!row) return null;
+
+    return TransactionMapper.toDomain({
+      ...row.transaction,
+      createdByName: row.createdByName ?? null,
+    });
   }
 
   async listTransactionsByWorkspaceId(
@@ -102,17 +116,22 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       this.drizzle.db
         .select({
           transaction: schema.transactions,
-          installmentNumber: installmentNumberSql(schema.accounts.timezone),
-          installmentCount: installmentCountSql(schema.accounts.timezone),
+          installmentNumber: installmentNumberSql(schema.workspaces.timezone),
+          installmentCount: installmentCountSql(schema.workspaces.timezone),
+          createdByName: schema.users.name,
         })
         .from(schema.transactions)
         .leftJoin(
           schema.recurringTransactions,
           eq(schema.recurringTransactions.id, schema.transactions.recurringId),
         )
+        .innerJoin(
+          schema.workspaces,
+          eq(schema.workspaces.id, schema.transactions.workspaceId),
+        )
         .leftJoin(
-          schema.accounts,
-          eq(schema.accounts.id, schema.recurringTransactions.accountId),
+          schema.users,
+          eq(schema.users.id, schema.transactions.createdBy),
         )
         .where(whereConditions)
         .limit(params.pageSize)
@@ -120,6 +139,7 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         .orderBy(
           desc(schema.transactions.date),
           desc(schema.transactions.createdAt),
+          desc(schema.transactions.id),
         ),
 
       this.drizzle.db
@@ -130,11 +150,12 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
 
     return {
       transactions: transactionsRaw.map(
-        ({ transaction, installmentNumber, installmentCount }) =>
+        ({ transaction, installmentNumber, installmentCount, createdByName }) =>
           TransactionMapper.toDomain({
             ...transaction,
             installmentNumber,
             installmentCount,
+            createdByName: createdByName ?? null,
           }),
       ),
       total: totalCount,
@@ -260,6 +281,26 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       await this.drizzle.db.transaction(async (tx) => {
         const accounts = await this.lockAccountsForWrite(tx, transaction);
 
+        if (context.invoicePaymentKeyHash) {
+          const [key] = await tx
+            .insert(schema.invoicePaymentKeys)
+            .values({
+              keyHash: context.invoicePaymentKeyHash,
+              workspaceId: transaction.workspaceId,
+            })
+            .onConflictDoNothing()
+            .returning({ keyHash: schema.invoicePaymentKeys.keyHash });
+          if (!key) throw new InvoicePaymentAlreadyProcessedError();
+        }
+
+        const validate = context.validate;
+        if (validate) {
+          const validation = await this.drizzle.runWithin(tx, () =>
+            validate(accounts),
+          );
+          if (validation.isLeft()) throw validation.value;
+        }
+
         await this.persistWithBalanceUpdate(
           tx,
           accounts,
@@ -285,6 +326,18 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
     try {
       await this.drizzle.db.transaction(async (tx) => {
         const accounts = await this.lockAccountsForWrite(tx, firstInstallment);
+
+        if (context.recurringCreationKeyHash) {
+          const [key] = await tx
+            .insert(schema.recurringCreationKeys)
+            .values({
+              keyHash: context.recurringCreationKeyHash,
+              workspaceId: recurring.workspaceId,
+            })
+            .onConflictDoNothing()
+            .returning({ keyHash: schema.recurringCreationKeys.keyHash });
+          if (!key) throw new RecurringCreationAlreadyProcessedError();
+        }
 
         await tx
           .insert(schema.recurringTransactions)
@@ -664,6 +717,10 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         schema.accounts,
         eq(schema.accounts.id, schema.transactions.accountId),
       )
+      .innerJoin(
+        schema.workspaces,
+        eq(schema.workspaces.id, schema.transactions.workspaceId),
+      )
       .where(due)
       .orderBy(schema.transactions.date, schema.transactions.id)
       .limit(limit);
@@ -674,6 +731,10 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       .innerJoin(
         schema.accounts,
         eq(schema.accounts.id, schema.transactions.accountId),
+      )
+      .innerJoin(
+        schema.workspaces,
+        eq(schema.workspaces.id, schema.transactions.workspaceId),
       )
       .where(due);
 
@@ -688,11 +749,11 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
   private dueCardTransactionsFilter(now: Date) {
     const transactionDay = localDayIn(
       instantOf(schema.transactions.date),
-      schema.accounts.timezone,
+      schema.workspaces.timezone,
     );
     const today = localDayIn(
       sql`${now.toISOString()}::timestamptz`,
-      schema.accounts.timezone,
+      schema.workspaces.timezone,
     );
 
     return and(

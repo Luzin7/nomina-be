@@ -358,11 +358,7 @@ describe('GetAvailableToSpendService', () => {
       resolveMonthPlan,
       findMonthSummary,
       goalRepository,
-      new CardBillDueInsightService(
-        listAccounts,
-        cardInvoiceRepository,
-        dateProvider,
-      ),
+      new CardBillDueInsightService(listAccounts, cardInvoiceRepository),
       new ProjectionShortfallInsightService(getProjection),
       makeBudgetSuggestionInsight(),
       getSpendable,
@@ -664,11 +660,7 @@ describe('GetAvailableToSpendService', () => {
           resolveMonthPlan,
           findMonthSummary,
           goalRepository,
-          new CardBillDueInsightService(
-            listAccounts,
-            cardInvoiceRepository,
-            dateProvider,
-          ),
+          new CardBillDueInsightService(listAccounts, cardInvoiceRepository),
           new ProjectionShortfallInsightService(getProjection),
           makeBudgetSuggestionInsight(),
           getSpendable,
@@ -965,11 +957,7 @@ describe('GetAvailableToSpendService', () => {
         ),
         findMonthSummary,
         goalRepository,
-        new CardBillDueInsightService(
-          listAccounts,
-          cardInvoiceRepository,
-          dateProvider,
-        ),
+        new CardBillDueInsightService(listAccounts, cardInvoiceRepository),
         new ProjectionShortfallInsightService(getProjection),
         makeBudgetSuggestionInsight(),
         getSpendable,
@@ -1007,7 +995,7 @@ describe('GetAvailableToSpendService', () => {
 
       expect([...cache.values.keys()]).toEqual([
         expect.stringMatching(
-          /^dashboard:available-to-spend:v10:ws-1:g\d+:c\d+:o\d+:2026-11-15:monthly$/,
+          /^dashboard:available-to-spend:v14:ws-1:g\d+:c\d+:o\d+:2026-11-15:monthly$/,
         ),
       ]);
     });
@@ -1131,7 +1119,11 @@ describe('GetAvailableToSpendService', () => {
           shortfallCents: 9_999,
         }),
         makeHorizonMonth({ key: '2026-12' }),
-        makeHorizonMonth({ key: '2027-01', shortfallCents: 4_500 }),
+        makeHorizonMonth({
+          key: '2027-01',
+          shortfallCents: 4_500,
+          endBalanceCents: -4_500,
+        }),
       );
 
       const response = await run();
@@ -1327,11 +1319,7 @@ describe('GetAvailableToSpendService', () => {
         resolveMonthPlan,
         findMonthSummary,
         goalRepository,
-        new CardBillDueInsightService(
-          listAccounts,
-          cardInvoiceRepository,
-          dateProvider,
-        ),
+        new CardBillDueInsightService(listAccounts, cardInvoiceRepository),
         new ProjectionShortfallInsightService(getProjection),
         makeBudgetSuggestionInsight(),
         getSpendable,
@@ -1392,7 +1380,9 @@ describe('GetAvailableToSpendService', () => {
       );
       givenAccounts(dueIn(2));
       givenInvoice();
-      givenHorizon(makeHorizonMonth({ shortfallCents: 100 }));
+      givenHorizon(
+        makeHorizonMonth({ shortfallCents: 100, endBalanceCents: -100 }),
+      );
 
       const response = await run();
 
@@ -1422,7 +1412,9 @@ describe('GetAvailableToSpendService', () => {
           givenInvoice();
         }
         if (projection) {
-          givenHorizon(makeHorizonMonth({ shortfallCents: 100 }));
+          givenHorizon(
+            makeHorizonMonth({ shortfallCents: 100, endBalanceCents: -100 }),
+          );
         }
 
         const response = await run();

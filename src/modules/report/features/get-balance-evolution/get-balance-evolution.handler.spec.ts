@@ -281,7 +281,7 @@ describe('BalanceEvolutionService cache', () => {
     await service.execute(request);
 
     expect(cache.get).toHaveBeenCalledWith(
-      'report:balance-evolution:v4:ws-1:g7:7d:2026-11-03',
+      'report:balance-evolution:v5:ws-1:g7:7d:2026-11-03',
     );
   });
 
@@ -291,7 +291,7 @@ describe('BalanceEvolutionService cache', () => {
     await service.execute(request);
 
     expect(cache.get).toHaveBeenCalledWith(
-      'report:balance-evolution:v4:ws-1:g7:7d:2026-11-04',
+      'report:balance-evolution:v5:ws-1:g7:7d:2026-11-04',
     );
   });
 
@@ -301,7 +301,7 @@ describe('BalanceEvolutionService cache', () => {
     await service.execute(request);
 
     expect(cache.set).toHaveBeenCalledWith(
-      'report:balance-evolution:v4:ws-1:g7:7d:2026-11-04',
+      'report:balance-evolution:v5:ws-1:g7:7d:2026-11-04',
       expect.any(String),
       LEDGER_CACHE_TTL_SECONDS,
     );

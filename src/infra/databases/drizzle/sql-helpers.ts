@@ -29,3 +29,9 @@ export const withinLocalDays = (
   { start, end, timezone }: LocalDayRange,
 ): SQL =>
   sql`${instant} >= ${dayEdge(start, -1, timezone)} AND ${instant} < ${dayEdge(end, 2, timezone)} AND ${localDayIn(instantOf(instant), sql`${timezone}::text`)} BETWEEN ${start}::date AND ${end}::date`;
+
+export const upToLocalDay = (
+  instant: AnyColumn | SQL,
+  { end, timezone }: Pick<LocalDayRange, 'end' | 'timezone'>,
+): SQL =>
+  sql`${instant} < ${dayEdge(end, 2, timezone)} AND ${localDayIn(instantOf(instant), sql`${timezone}::text`)} <= ${end}::date`;

@@ -1,3 +1,4 @@
+import { seedUser } from '@modules/user/test-helpers/seed-user';
 import {
   BalanceMovementCause,
   TransactionStatus,
@@ -17,6 +18,7 @@ import { AccountRepository } from '@modules/account/repositories/contracts/Accou
 import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 import { PayCreditCardInvoiceService } from '@modules/transaction/features/pay-credit-card-invoice/pay-credit-card-invoice.service';
+import { InvoicePaymentAlreadyProcessedError } from '@modules/transaction/errors/InvoicePaymentAlreadyProcessedError';
 import { CardInvoiceSettlementRepository } from '@modules/transaction/repositories/contracts/CardInvoiceSettlementRepository';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
 import { WorkspaceRepository } from '@modules/workspace/repositories/contracts/WorkspaceRepository';
@@ -68,6 +70,8 @@ describe('auto pay card invoices against a real postgres', () => {
     incrementCounter: jest.fn(),
   };
 
+  let authorId: string;
+
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
       .withStartupTimeout(120_000)
@@ -79,6 +83,7 @@ describe('auto pay card invoices against a real postgres', () => {
     });
     const drizzleDb = drizzle(queryClient, { schema });
     await migrate(drizzleDb, { migrationsFolder: MIGRATIONS_FOLDER });
+    authorId = await seedUser(drizzleDb);
 
     dateProvider = new DayJsDateProvider();
 
@@ -226,6 +231,58 @@ describe('auto pay card invoices against a real postgres', () => {
       .where(eq(schema.cardInvoiceSettlements.cardAccountId, cardId));
   }
 
+  it('uses the workspace timezone when deciding automatic invoice payments', async () => {
+    const seed = await seedAutopayCard();
+    await db
+      .update(schema.accounts)
+      .set({ timezone: 'Asia/Tokyo' })
+      .where(eq(schema.accounts.id, seed.cardId));
+    const repository = moduleRef.get(CardInvoiceSettlementRepository);
+    const [candidate] = await repository.findAutopayCandidates(null, 10);
+    expect(candidate.timezone).toBe('UTC');
+  });
+
+  it('reads and pays the same workspace-day invoice when the card timezone differs', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    await db
+      .update(schema.accounts)
+      .set({ timezone: 'Asia/Tokyo', balance: AMOUNT + 1234 })
+      .where(eq(schema.accounts.id, cardId));
+    await db.insert(schema.transactions).values({
+      id: randomUUID(),
+      workspaceId,
+      accountId: cardId,
+      categoryId: SYSTEM_CATEGORY.CREDIT_CARD_PAYMENT.id,
+      title: 'Boundary charge',
+      amount: 1234,
+      date: new Date('2024-01-13T23:00:00Z'),
+      type: TransactionType.EXPENSE,
+      status: TransactionStatus.COMPLETED,
+    });
+    const invoice = await moduleRef.get(GetCreditCardInvoiceService).execute({
+      workspaceId,
+      sub: authorId,
+      accountId: cardId,
+      month: 1,
+      year: 2024,
+    });
+    expect(invoice.isRight()).toBe(true);
+    if (invoice.isLeft()) return;
+    expect(invoice.value.totalAmount).toBe(BigInt(AMOUNT + 1234));
+    const payment = await payInvoice.execute({
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      amount: AMOUNT + 1234,
+      month: 1,
+      year: 2024,
+      categoryId: undefined,
+    });
+    expect(payment.isRight()).toBe(true);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - AMOUNT - 1234);
+  });
+
   async function paymentsOf(cardId: string) {
     return db
       .select()
@@ -265,7 +322,9 @@ describe('auto pay card invoices against a real postgres', () => {
       second.skipped['already-paid'] + second.skipped['already-settled'],
     ).toBe(1);
     expect(await claimsOf(cardId)).toHaveLength(1);
-    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect((await paymentsOf(cardId)).map((row) => row.createdBy)).toEqual([
+      null,
+    ]);
     expect(await invoicePaidMovementsOf(workspaceId)).toHaveLength(2);
     expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - AMOUNT);
     expect(await balanceOf(cardId)).toBe(0);
@@ -324,7 +383,7 @@ describe('auto pay card invoices against a real postgres', () => {
     const { workspaceId, cardId, sourceId } = await seedAutopayCard();
     const manual = await payInvoice.execute({
       workspaceId,
-      sub: 'user-1',
+      sub: authorId,
       creditCardAccountId: cardId,
       sourceAccountId: sourceId,
       amount: AMOUNT,
@@ -338,8 +397,165 @@ describe('auto pay card invoices against a real postgres', () => {
 
     expect(summary.settledCount).toBe(0);
     expect(summary.skipped['already-paid']).toBe(1);
-    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect((await paymentsOf(cardId)).map((row) => row.createdBy)).toEqual([
+      authorId,
+    ]);
     expect(await claimsOf(cardId)).toHaveLength(0);
+  });
+
+  it('does not pay the same invoice twice when later charges exist', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    await db
+      .update(schema.accounts)
+      .set({ balance: AMOUNT * 2 })
+      .where(eq(schema.accounts.id, cardId));
+    await db.insert(schema.transactions).values({
+      id: randomUUID(),
+      workspaceId,
+      accountId: cardId,
+      categoryId: SYSTEM_CATEGORY.CREDIT_CARD_PAYMENT.id,
+      title: 'Later charge',
+      amount: AMOUNT,
+      date: new Date('2024-02-05T15:00:00.000Z'),
+      type: TransactionType.EXPENSE,
+      status: TransactionStatus.COMPLETED,
+    });
+
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      amount: AMOUNT,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      categoryId: undefined,
+    };
+    const results = await Promise.all([
+      payInvoice.execute(request),
+      payInvoice.execute(request),
+    ]);
+
+    expect(results.filter((result) => result.isRight())).toHaveLength(1);
+    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - AMOUNT);
+  });
+
+  it('allows multiple partial payments up to the invoice balance', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      categoryId: undefined,
+    };
+
+    const first = await payInvoice.execute({ ...request, amount: 10_000 });
+    const second = await payInvoice.execute({ ...request, amount: 15_000 });
+
+    expect(first.isRight()).toBe(true);
+    expect(second.isRight()).toBe(true);
+    expect(await paymentsOf(cardId)).toHaveLength(2);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - AMOUNT);
+  });
+
+  it('does not apply the same payment key twice after the lock expires', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      amount: 10_000,
+      idempotencyKey: 'payment-1',
+      categoryId: undefined,
+    };
+
+    const first = await payInvoice.execute(request);
+    const second = await payInvoice.execute(request);
+
+    expect(first.isRight()).toBe(true);
+    expect(second.isLeft()).toBe(true);
+    expect(second.value).toBeInstanceOf(InvoicePaymentAlreadyProcessedError);
+    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - 10_000);
+  });
+
+  it('records one payment when the same key is sent concurrently', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      amount: 10_000,
+      idempotencyKey: 'concurrent-payment',
+      categoryId: undefined,
+    };
+
+    const results = await Promise.all([
+      payInvoice.execute(request),
+      payInvoice.execute(request),
+    ]);
+
+    expect(results.filter((result) => result.isRight())).toHaveLength(1);
+    expect(await paymentsOf(cardId)).toHaveLength(1);
+    expect(await balanceOf(sourceId)).toBe(SOURCE_BALANCE - 10_000);
+  });
+
+  it('permits retrying a key after a failed payment', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      amount: AMOUNT + 1,
+      idempotencyKey: 'retry-payment',
+      categoryId: undefined,
+    };
+
+    const failed = await payInvoice.execute(request);
+    const retry = await payInvoice.execute({ ...request, amount: 10_000 });
+
+    expect(failed.isLeft()).toBe(true);
+    expect(retry.isRight()).toBe(true);
+    expect(await paymentsOf(cardId)).toHaveLength(1);
+  });
+
+  it('retains the payment key after the payment is deleted', async () => {
+    const { workspaceId, cardId, sourceId } = await seedAutopayCard();
+    const request = {
+      workspaceId,
+      sub: authorId,
+      creditCardAccountId: cardId,
+      sourceAccountId: sourceId,
+      month: INVOICE_MONTH,
+      year: INVOICE_YEAR,
+      amount: 10_000,
+      idempotencyKey: 'deleted-payment',
+      categoryId: undefined,
+    };
+    const first = await payInvoice.execute(request);
+    const [payment] = await paymentsOf(cardId);
+    await db
+      .delete(schema.transactions)
+      .where(eq(schema.transactions.id, payment.id));
+
+    const replay = await payInvoice.execute(request);
+
+    expect(first.isRight()).toBe(true);
+    expect(replay.isLeft()).toBe(true);
+    expect(await paymentsOf(cardId)).toHaveLength(0);
   });
 
   it('should cascade the claim away when the payment is deleted and settle again', async () => {

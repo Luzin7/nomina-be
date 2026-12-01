@@ -83,7 +83,7 @@ export class CreateInstallmentPurchaseService implements Service<
     );
     if (categoryError) return left(categoryError);
 
-    const timezone = account.timezone;
+    const timezone = await this.workspaceTimezone.execute(workspaceId);
     const firstDate = this.dateProvider.startOfDay(
       request.purchaseDate,
       timezone,
@@ -133,6 +133,7 @@ export class CreateInstallmentPurchaseService implements Service<
         type: request.type,
         status: this.resolveStatus(firstDate, timezone),
         recurringId: recurring.id,
+        createdBy: request.sub,
       },
       randomUUID(),
     );

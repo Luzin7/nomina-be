@@ -155,6 +155,7 @@ function makeStatusService(
     cardCycleRepository,
     dateProvider,
     new InMemoryCacheProvider(),
+    { execute: jest.fn().mockResolvedValue(SAO_PAULO) } as never,
   );
 }
 
@@ -191,6 +192,7 @@ describe('GetCardCycleStatusService', () => {
       cardCycleRepository,
       dateProvider,
       new InMemoryCacheProvider(),
+      { execute: jest.fn().mockResolvedValue(SAO_PAULO) } as never,
     );
   });
 
@@ -241,6 +243,20 @@ describe('GetCardCycleStatusService', () => {
         periodEnd: '2026-12-21',
         timezone: card.timezone,
       },
+    ]);
+  });
+
+  it('calculates cycle spending in the workspace timezone', async () => {
+    service = new GetCardCycleStatusService(
+      accountRepository,
+      cardCycleRepository,
+      dateProvider,
+      new InMemoryCacheProvider(),
+      { execute: jest.fn().mockResolvedValue('UTC') } as never,
+    );
+    await service.execute({ workspaceId: 'ws-1', accountId: 'acc-1' });
+    expect(cardCycleRepository.sumCycleSpends).toHaveBeenCalledWith([
+      expect.objectContaining({ timezone: 'UTC' }),
     ]);
   });
 
@@ -423,6 +439,7 @@ describe('GetCardCycleStatusService', () => {
         ledgerRepository,
         dateProvider,
         new InMemoryCacheProvider(),
+        { execute: jest.fn().mockResolvedValue(timezone) } as never,
       );
 
       now.mockReturnValue(new Date(before));

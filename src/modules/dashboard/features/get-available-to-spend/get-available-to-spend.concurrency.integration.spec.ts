@@ -244,7 +244,7 @@ describe('available to spend without a budget snapshot against a real database',
     expect(findCycle).toHaveBeenCalledTimes(1);
   });
 
-  it('bounds one uncached read to seventy-two statements without reading or restoring the timeout', async () => {
+  it('bounds one uncached read to seventy-three statements with one overdue-expense query', async () => {
     const statements: string[] = [];
     const countedClient = postgresJs(postgres.url, {
       max: 5,
@@ -266,7 +266,12 @@ describe('available to spend without a budget snapshot against a real database',
       statements.length = 0;
       await readHero(countedApp, seed);
 
-      expect(statements.length).toBeLessThanOrEqual(72);
+      expect(statements.length).toBeLessThanOrEqual(73);
+      expect(
+        statements.filter((statement) =>
+          /SELECT COALESCE\(SUM\(GREATEST\(0, t\.amount/.test(statement),
+        ),
+      ).toHaveLength(1);
       expect(
         statements.filter((statement) =>
           /current_setting\('statement_timeout'\)|set_config\('statement_timeout'/.test(
@@ -328,11 +333,15 @@ describe('available to spend without a budget snapshot against a real database',
       const oneCard = await countRead(await seedWithCards(1));
       const fourCardsSeed = await seedWithCards(4);
       const fourCards = await countRead(fourCardsSeed);
+      const invoiceQueries = statements.filter((statement) =>
+        statement.includes('AS "chargesBeforePeriod"'),
+      );
       const hero = await readHero(countedApp, fourCardsSeed);
 
       expect(hero.spendable?.cards).toHaveLength(4);
       expect(oneCard - cardless).toBe(fourCards - cardless);
-      expect(fourCards - cardless).toBeLessThanOrEqual(12);
+      expect(fourCards - cardless).toBeLessThanOrEqual(16);
+      expect(invoiceQueries).toHaveLength(2);
     } finally {
       await countedApp.close();
       await countedClient.end({ timeout: 5 });
