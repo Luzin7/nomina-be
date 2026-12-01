@@ -744,10 +744,10 @@ describe('month scoped report generation', () => {
 
   it('re-reads the month entries after the workspace time zone changes', async () => {
     const seed = await seedWorkspace(app, postgres.db);
-    const current = monthAt(seed, 0);
-    await createExpense(seed, current.date);
+    const past = monthAt(seed, -2);
+    await createExpense(seed, past.date);
 
-    const warm = snapshot(await readExpenses(seed.workspaceId, current));
+    const warm = snapshot(await readExpenses(seed.workspaceId, past));
     const warmKeys = missesFor(log, EXPENSES_ROUTE, seed.workspaceId);
     expect(warmKeys).toHaveLength(1);
 
@@ -776,8 +776,8 @@ describe('month scoped report generation', () => {
     const afterChange = snapshot(
       await afterService.execute({
         workspaceId: seed.workspaceId,
-        year: current.year,
-        month: current.month,
+        year: past.year,
+        month: past.month,
         limit: 5,
       }),
     );
