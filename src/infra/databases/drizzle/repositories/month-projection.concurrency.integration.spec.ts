@@ -227,7 +227,6 @@ describe('month projection repository against a real postgres', () => {
         const total = await repository.sumOverduePendingCashExpenses({
           workspaceId: ws.workspaceId,
           timezone: DEFAULT_TIMEZONE,
-          currentMonthStart: CURRENT_MONTH_START,
           currentMonthDay: '2026-10-01',
         });
 

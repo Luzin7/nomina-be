@@ -173,7 +173,6 @@ export class GetProjectionService implements Service<Request, Error, Response> {
       this.monthProjectionRepository.sumOverduePendingCashExpenses({
         workspaceId,
         timezone,
-        currentMonthStart,
         currentMonthDay: this.dateProvider.format(
           currentMonthStart,
           'YYYY-MM-DD',

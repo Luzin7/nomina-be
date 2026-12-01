@@ -68,10 +68,8 @@ export class MonthProjectionRepositoryImplementation implements MonthProjectionR
   async sumOverduePendingCashExpenses(input: {
     workspaceId: string;
     timezone: string;
-    currentMonthStart: Date;
     currentMonthDay: string;
   }): Promise<number> {
-    const paddedEnd = new Date(input.currentMonthStart.getTime() + 172800000);
     const [row] = await this.drizzle.withStatementTimeout((tx) =>
       tx.execute<{ total: string }>(sql`
       SELECT COALESCE(SUM(GREATEST(0, t.amount + LEAST(COALESCE((
@@ -83,7 +81,7 @@ export class MonthProjectionRepositoryImplementation implements MonthProjectionR
       WHERE t.workspace_id = ${input.workspaceId}
         AND a.type IN (${AccountType.CHECKING}, ${AccountType.CASH})
         AND t.type = 'EXPENSE' AND t.status = 'PENDING'
-        AND t.date < ${paddedEnd.toISOString()}::timestamptz
+        AND t.date < ((${input.currentMonthDay}::date + 2)::timestamp AT TIME ZONE ${input.timezone}::text)
         AND ${localDayIn(instantOf(sql`t.date`), sql`${input.timezone}::text`)} < ${input.currentMonthDay}::date
     `),
     );

@@ -19,7 +19,6 @@ export abstract class MonthProjectionRepository {
   abstract sumOverduePendingCashExpenses(input: {
     workspaceId: string;
     timezone: string;
-    currentMonthStart: Date;
     currentMonthDay: string;
   }): Promise<number>;
 
