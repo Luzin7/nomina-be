@@ -489,7 +489,7 @@ export class BalanceEvolutionService {
   }
 
   private async queryAdjustments(context: QueryContext) {
-    return this.drizzle.db
+    return await this.drizzle.db
       .select({
         date: schema.balanceAdjustments.createdAt,
         delta: schema.balanceAdjustments.deltaCents,
