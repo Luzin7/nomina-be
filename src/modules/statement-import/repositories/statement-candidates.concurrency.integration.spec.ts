@@ -15,6 +15,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
+import { TransactionStatus } from '@constants/enums';
 
 jest.setTimeout(180_000);
 
@@ -147,6 +148,43 @@ describe('statement matching candidates', () => {
       await client`SELECT COALESCE(sum(delta), 0) AS total FROM balance_movements WHERE account_id = 'account-b'`;
     expect(Number(account.balance)).toBe(500);
     expect(Number(movements.total)).toBe(500);
+  });
+
+  it('adjusts a preserved historical expense when its status changes', async () => {
+    const ledger = new TransactionRepositoryImplementation(
+      new DrizzleService(drizzle(client, { schema })),
+    );
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('account-history', 'ws-candidates', 'History', 'CHECKING', 10000)`;
+    await client`INSERT INTO balance_movements (workspace_id, account_id, cause, delta, balance_after) VALUES ('ws-candidates', 'account-history', 'OPENING', 10000, 10000)`;
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, amount, date, type, status)
+      VALUES ('history-status', 'ws-candidates', 'account-history', 'category-a', 'Historical', 300, '2026-11-01T12:00:00Z', 'EXPENSE', 'COMPLETED')`;
+    const pending = await ledger.updateStatusWithBalanceEffect(
+      {
+        transactionId: 'history-status',
+        workspaceId: 'ws-candidates',
+        status: TransactionStatus.PENDING,
+      },
+      { actorId: 'test-actor' },
+    );
+    expect(pending.isRight()).toBe(true);
+    const [afterPending] =
+      await client`SELECT balance FROM accounts WHERE id = 'account-history'`;
+    expect(Number(afterPending.balance)).toBe(10300);
+    const completed = await ledger.updateStatusWithBalanceEffect(
+      {
+        transactionId: 'history-status',
+        workspaceId: 'ws-candidates',
+        status: TransactionStatus.COMPLETED,
+      },
+      { actorId: 'test-actor' },
+    );
+    expect(completed.isRight()).toBe(true);
+    const [final] =
+      await client`SELECT balance FROM accounts WHERE id = 'account-history'`;
+    const [movements] =
+      await client`SELECT COALESCE(sum(delta), 0) AS total FROM balance_movements WHERE account_id = 'account-history'`;
+    expect(Number(final.balance)).toBe(10000);
+    expect(Number(movements.total)).toBe(10000);
   });
   it('fails rather than silently truncating a period with too many candidates', async () => {
     await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, amount, date, type, status)
