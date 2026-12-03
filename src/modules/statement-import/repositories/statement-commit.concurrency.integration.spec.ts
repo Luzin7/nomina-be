@@ -203,6 +203,21 @@ describe('atomic statement commit', () => {
     expect(state.batches).toBe(0);
   });
 
+  it('rejects a preview signed for another user', async () => {
+    const reviewToken = tokens.issue({
+      actorId: 'other-user',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: fingerprint(),
+    });
+    await expect(
+      repository.execute({ ...request(), reviewToken }),
+    ).rejects.toMatchObject({ name: 'StatementBatchStateError' });
+    const [state] =
+      await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
+    expect(state.batches).toBe(0);
+  });
+
   it('rejects a repeated decision for one row', async () => {
     const input = request();
     await expect(
