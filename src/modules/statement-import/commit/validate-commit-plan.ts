@@ -2,6 +2,7 @@ import {
   StatementBalanceChangedError,
   StatementBatchStateError,
   StatementPreviewChangedError,
+  StatementHistoricalBalanceUnsupportedError,
   StatementRowDecisionError,
 } from '@modules/statement-import/errors/statement-commit.error';
 import { parseStatementDate } from '@modules/statement-import/parsers/statement-values';
@@ -24,6 +25,7 @@ type CommitPlan = {
   expectedBalanceCents: bigint;
   currentBalanceCents: bigint;
   workspaceToday: string;
+  balanceMode: 'apply' | 'preserve_current' | null;
   rows: CommitRow[];
 };
 
@@ -40,6 +42,9 @@ function assertCivilDate(value: string): void {
 
 function assertBatch(plan: CommitPlan): void {
   assertCivilDate(plan.workspaceToday);
+  if (plan.balanceMode === 'preserve_current')
+    throw new StatementHistoricalBalanceUnsupportedError();
+  if (plan.balanceMode !== 'apply') throw new StatementRowDecisionError();
   if (
     plan.batchStatus !== 'preview' ||
     !Number.isFinite(plan.expiresAt.getTime()) ||

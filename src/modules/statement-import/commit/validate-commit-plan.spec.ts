@@ -7,6 +7,7 @@ const base = () => ({
   expectedBalanceCents: 100_000n,
   currentBalanceCents: 100_000n,
   workspaceToday: '2026-12-03',
+  balanceMode: 'apply' as const,
   rows: [
     {
       id: 'row-1',
@@ -42,6 +43,18 @@ describe('validate commit plan', () => {
       rowsToImport: ['row-1'],
       netCents: 0n,
     });
+  });
+
+  it('blocks historical imports that must preserve the current balance until supported', () => {
+    expect(() =>
+      validateCommitPlan({ ...base(), balanceMode: 'preserve_current' }),
+    ).toThrow();
+  });
+
+  it('requires an explicit balance mode', () => {
+    expect(() =>
+      validateCommitPlan({ ...base(), balanceMode: null }),
+    ).toThrow();
   });
 
   it('rejects an outdated account balance', () => {

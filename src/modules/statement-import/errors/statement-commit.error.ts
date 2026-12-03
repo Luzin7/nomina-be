@@ -26,3 +26,11 @@ export class StatementPreviewChangedError extends ConflictDomainError {
     super('Os lançamentos relacionados mudaram. Confira a prévia novamente.');
   }
 }
+
+export class StatementHistoricalBalanceUnsupportedError extends BusinessRuleDomainError {
+  constructor() {
+    super(
+      'Importar histórico mantendo o saldo atual ainda não está disponível.',
+    );
+  }
+}
