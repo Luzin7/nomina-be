@@ -275,6 +275,41 @@ describe('atomic statement commit', () => {
     }
   });
 
+  it('commits the maximum supported statement in bounded batches', async () => {
+    const rows = Array.from(
+      { length: 10000 },
+      (_, index) =>
+        `<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-1.00\n<FITID>bulk-${index}\n<MEMO>Example\n</STMTTRN>`,
+    ).join('');
+    const largeFile = Buffer.from(
+      `<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST>${rows}</BANKTRANLIST></OFX>`,
+    );
+    const reviewFingerprint = statementPreviewFingerprint({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      balanceCents: 10_000n,
+      timezone: 'America/Sao_Paulo',
+      file: largeFile,
+      candidates: [],
+    });
+    const decisions = Array.from({ length: 10000 }, (_, index) => ({
+      nativeId: `bulk-${index}`,
+      decision: 'import' as const,
+      categoryId: 'category-commit',
+    }));
+    await repository.execute({
+      ...request(),
+      file: largeFile,
+      reviewFingerprint,
+      decisions,
+    });
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_rows WHERE status = 'committed') AS rows, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance`;
+    expect(state.transactions).toBe(10000);
+    expect(state.rows).toBe(10000);
+    expect(Number(state.balance)).toBe(10000);
+  });
+
   it('waits for account review before inserting a generated recurrence', async () => {
     await client`INSERT INTO recurring_transactions (id, workspace_id, account_id, category_id, type, title, amount, frequency, start_date) VALUES ('rule-commit', 'ws-commit', 'account-commit', 'category-commit', 'EXPENSE', 'Example', 1000, 'MONTHLY', '2026-11-30T12:00:00Z')`;
     const [raw] = await drizzle(client, { schema })
