@@ -8,6 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import { generateKeyPairSync } from 'node:crypto';
 import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
+import { UNCLASSIFIED_CATEGORIES } from '@modules/statement-import/commit/unclassified-categories';
 import { RecurringTransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/recurring-transaction.repository';
 import { RecurringTransactionMapper } from '@infra/databases/drizzle/mappers/recurring-transaction.mapper';
 import { Transaction } from '@modules/transaction/entities/Transaction';
@@ -139,6 +140,106 @@ describe('atomic statement commit', () => {
       await client`SELECT (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance, (SELECT sum(delta) FROM balance_movements WHERE account_id = 'account-commit') AS movements`;
     expect(Number(state.balance)).toBe(9000);
     expect(Number(state.movements)).toBe(9000);
+  });
+
+  it('imports an expense without a chosen category as A classificar', async () => {
+    await repository.execute({
+      ...request(),
+      decisions: [{ nativeId: 'id-1', decision: 'import' }],
+    });
+    const [row] =
+      await client`SELECT c.name, c.type, c.is_system_category FROM transactions t JOIN categories c ON c.id = t.category_id WHERE t.account_id = 'account-commit'`;
+    expect(row).toMatchObject({
+      name: 'A classificar',
+      type: 'EXPENSE',
+      is_system_category: true,
+    });
+    const [balance] =
+      await client`SELECT balance FROM accounts WHERE id = 'account-commit'`;
+    expect(Number(balance.balance)).toBe(10000);
+    const report = await transactionRepository.getTopExpensesByCategory({
+      workspaceId: 'ws-commit',
+      startDate: new Date('2026-11-01T03:00:00Z'),
+      endDate: new Date('2026-12-01T02:59:59Z'),
+      pageSize: 10,
+      isCurrentMonth: true,
+    });
+    expect(report.totalExpense).toBe(1000);
+    expect(
+      report.expenses.map((entry) => ({
+        name: entry.categoryName,
+        amount: entry.amount,
+      })),
+    ).toContainEqual({ name: 'A classificar', amount: 1000 });
+  });
+
+  it('uses a separate A classificar category for income', async () => {
+    const incomeFile = Buffer.from(file.toString().replace('-10.00', '20.00'));
+    await repository.execute({
+      ...request(),
+      file: incomeFile,
+      reviewToken: token(incomeFile),
+      decisions: [{ nativeId: 'id-1', decision: 'import' }],
+    });
+    const [row] =
+      await client`SELECT t.amount, t.type, c.name, c.type AS category_type FROM transactions t JOIN categories c ON c.id = t.category_id WHERE t.account_id = 'account-commit'`;
+    expect(row).toMatchObject({
+      type: 'INCOME',
+      name: 'A classificar',
+      category_type: 'INCOME',
+    });
+    expect(Number(row.amount)).toBe(2000);
+  });
+
+  it('creates the unclassified category once across concurrent accounts', async () => {
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('account-second', 'ws-commit', 'Second', 'CHECKING', 5000)`;
+    const secondFile = Buffer.from(
+      file.toString().replace('FITID>id-1', 'FITID>id-2'),
+    );
+    const secondFingerprint = statementPreviewFingerprint({
+      workspaceId: 'ws-commit',
+      accountId: 'account-second',
+      balanceCents: 5000n,
+      timezone: 'America/Sao_Paulo',
+      file: secondFile,
+      candidates: [],
+    });
+    const secondToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-second',
+      fingerprint: secondFingerprint,
+    });
+    const first = {
+      ...request(),
+      decisions: [{ nativeId: 'id-1', decision: 'import' as const }],
+    };
+    const second = {
+      ...request(),
+      accountId: 'account-second',
+      file: secondFile,
+      reviewToken: secondToken,
+      decisions: [{ nativeId: 'id-2', decision: 'import' as const }],
+    };
+    await Promise.all([repository.execute(first), repository.execute(second)]);
+    const id = UNCLASSIFIED_CATEGORIES.expense.id;
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM categories WHERE id = ${id}) AS categories, (SELECT count(*)::int FROM transactions WHERE category_id = ${id}) AS transactions`;
+    expect(state).toMatchObject({ categories: 1, transactions: 2 });
+  });
+
+  it('refuses to reuse an incompatible reserved category id', async () => {
+    const id = UNCLASSIFIED_CATEGORIES.expense.id;
+    await client`INSERT INTO categories (id, workspace_id, name, type) VALUES (${id}, 'ws-commit', 'Different', 'EXPENSE')`;
+    await expect(
+      repository.execute({
+        ...request(),
+        decisions: [{ nativeId: 'id-1', decision: 'import' }],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementRowDecisionError' });
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches) AS batches`;
+    expect(state).toMatchObject({ transactions: 0, batches: 0 });
   });
 
   it.each([
@@ -344,7 +445,6 @@ describe('atomic statement commit', () => {
       decisions: Array.from({ length: 501 }, (_, index) => ({
         nativeId: `row-${index}`,
         decision: 'import' as const,
-        categoryId: 'category-commit',
       })),
     };
     await client`CREATE FUNCTION fail_test_import() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.title = 'Force failure' THEN RAISE EXCEPTION 'test failure'; END IF; RETURN NEW; END $$`;
@@ -358,6 +458,10 @@ describe('atomic statement commit', () => {
       expect(state.transactions).toBe(0);
       expect(state.batches).toBe(0);
       expect(Number(state.balance)).toBe(10000);
+      const id = UNCLASSIFIED_CATEGORIES.expense.id;
+      const [categories] =
+        await client`SELECT count(*)::int AS total FROM categories WHERE id = ${id}`;
+      expect(categories.total).toBe(0);
     } finally {
       await client`DROP TRIGGER fail_test_import ON transactions`;
       await client`DROP FUNCTION fail_test_import()`;

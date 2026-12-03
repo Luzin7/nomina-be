@@ -24,6 +24,7 @@ import { statementPreviewFingerprint } from '@modules/statement-import/preview/s
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
 import { expandedStatementDateRange } from '@modules/statement-import/preview/statement-date-range';
 import { groupStatementMatches } from '@modules/statement-import/preview/group-statement-matches';
+import { UNCLASSIFIED_CATEGORIES } from '@modules/statement-import/commit/unclassified-categories';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
@@ -60,12 +61,16 @@ function selectRows(rows: ParsedRow[], decisions: Decision[]): SelectedRow[] {
     if (!decision || !['import', 'skip'].includes(decision.decision))
       throw new StatementRowDecisionError();
     if (decision.decision === 'skip') return;
-    if (!decision.categoryId || row.amountCents === 0)
+    if (decision.categoryId === '' || row.amountCents === 0)
       throw new StatementRowDecisionError();
+    const unclassified =
+      row.amountCents < 0
+        ? UNCLASSIFIED_CATEGORIES.expense
+        : UNCLASSIFIED_CATEGORIES.income;
     selected.push({
       row,
       rowNumber: index + 1,
-      categoryId: decision.categoryId,
+      categoryId: decision.categoryId ?? unclassified.id,
     });
   });
   if (!selected.length) throw new StatementRowDecisionError();
@@ -109,6 +114,7 @@ export class DrizzleStatementCommitRepository {
         .limit(1);
       if (existing[0]) return { batchId: existing[0].id, replayed: true };
       await this.verifyPreview(tx, request, account, statement.rows);
+      await this.ensureUnclassifiedCategories(tx, selected);
       await this.validateCategories(tx, request.workspaceId, selected);
       return this.persist(
         tx,
@@ -119,6 +125,51 @@ export class DrizzleStatementCommitRepository {
         selected,
       );
     });
+  }
+
+  private async ensureUnclassifiedCategories(
+    tx: DrizzleTransaction,
+    selected: SelectedRow[],
+  ): Promise<void> {
+    const ids = new Set(selected.map((entry) => entry.categoryId));
+    const requested = Object.values(UNCLASSIFIED_CATEGORIES)
+      .filter((category) => ids.has(category.id))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    if (!requested.length) return;
+    await tx
+      .insert(schema.categories)
+      .values(
+        requested.map((category) => ({
+          ...category,
+          workspaceId: null,
+          isSystemCategory: true,
+          isHidden: false,
+        })),
+      )
+      .onConflictDoNothing({ target: schema.categories.id });
+    const found = await tx
+      .select()
+      .from(schema.categories)
+      .where(
+        inArray(
+          schema.categories.id,
+          requested.map((category) => category.id),
+        ),
+      )
+      .for('share');
+    for (const expected of requested) {
+      const actual = found.find((category) => category.id === expected.id);
+      if (
+        !actual ||
+        actual.workspaceId !== null ||
+        !actual.isSystemCategory ||
+        actual.isHidden ||
+        actual.name !== expected.name ||
+        actual.type !== expected.type ||
+        actual.parentId !== null
+      )
+        throw new StatementRowDecisionError();
+    }
   }
 
   private async assertMembership(
