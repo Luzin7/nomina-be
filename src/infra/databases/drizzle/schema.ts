@@ -13,6 +13,7 @@ import {
   boolean,
   check,
   date,
+  foreignKey,
   index,
   integer,
   numeric,
@@ -412,6 +413,93 @@ export const transactions = pgTable(
     uniqueIndex('ux_transactions_recurring_date').on(
       table.recurringId,
       table.date,
+    ),
+  ],
+);
+
+export const statementImportBatches = pgTable(
+  'statement_import_batches',
+  {
+    id: text('id')
+      .primaryKey()
+      .$default(() => crypto.randomUUID()),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    actorId: text('actor_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    fileHash: text('file_hash').notNull(),
+    bank: text('bank').notNull(),
+    status: text('status').notNull().default('preview'),
+    expiresAt: timestamp('expires_at', {
+      withTimezone: true,
+      mode: 'date',
+    }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique('uq_statement_import_batch_account').on(table.id, table.accountId),
+    uniqueIndex('ux_statement_import_active_file')
+      .on(table.accountId, table.fileHash)
+      .where(sql`${table.status} IN ('preview', 'committed')`),
+    index('idx_statement_import_account_created').on(
+      table.accountId,
+      table.createdAt.desc(),
+    ),
+    check(
+      'chk_statement_import_batch_bank',
+      sql`${table.bank} IN ('inter', 'nubank')`,
+    ),
+    check(
+      'chk_statement_import_batch_status',
+      sql`${table.status} IN ('preview', 'committed', 'cancelled', 'expired', 'rolled_back')`,
+    ),
+  ],
+);
+
+export const statementImportRows = pgTable(
+  'statement_import_rows',
+  {
+    id: text('id')
+      .primaryKey()
+      .$default(() => crypto.randomUUID()),
+    batchId: text('batch_id').notNull(),
+    accountId: text('account_id').notNull(),
+    rowNumber: integer('row_number').notNull(),
+    date: date('date', { mode: 'string' }).notNull(),
+    amountCents: bigint('amount_cents', { mode: 'number' }).notNull(),
+    description: text('description').notNull(),
+    sourceKey: text('source_key'),
+    transactionId: text('transaction_id').references(() => transactions.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status').notNull().default('pending'),
+  },
+  (table) => [
+    foreignKey({
+      name: 'fk_statement_import_row_batch_account',
+      columns: [table.batchId, table.accountId],
+      foreignColumns: [
+        statementImportBatches.id,
+        statementImportBatches.accountId,
+      ],
+    }).onDelete('cascade'),
+    uniqueIndex('ux_statement_import_row_number').on(
+      table.batchId,
+      table.rowNumber,
+    ),
+    uniqueIndex('ux_statement_import_active_source')
+      .on(table.accountId, table.sourceKey)
+      .where(
+        sql`${table.status} = 'committed' AND ${table.sourceKey} IS NOT NULL`,
+      ),
+    check('chk_statement_import_row_number', sql`${table.rowNumber} > 0`),
+    check(
+      'chk_statement_import_row_status',
+      sql`${table.status} IN ('pending', 'committed', 'skipped', 'released')`,
     ),
   ],
 );
