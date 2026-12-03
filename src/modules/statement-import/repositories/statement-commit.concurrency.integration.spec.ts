@@ -167,6 +167,29 @@ describe('atomic statement commit', () => {
     expect(state.batches).toBe(0);
   });
 
+  it('rejects a preview after the account balance changes', async () => {
+    await client`UPDATE accounts SET balance = 9999 WHERE id = 'account-commit'`;
+    await expect(repository.execute(request())).rejects.toMatchObject({
+      name: 'StatementPreviewChangedError',
+    });
+    const [state] =
+      await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
+    expect(state.batches).toBe(0);
+  });
+
+  it('rejects a repeated decision for one row', async () => {
+    const input = request();
+    await expect(
+      repository.execute({
+        ...input,
+        decisions: [...input.decisions, ...input.decisions],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementRowDecisionError' });
+    const [state] =
+      await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
+    expect(state.batches).toBe(0);
+  });
+
   it('rejects a user who lost permission before confirmation', async () => {
     await client`UPDATE workspace_users SET role = 'VIEWER' WHERE user_id = 'user-commit'`;
     await expect(repository.execute(request())).rejects.toThrow();
