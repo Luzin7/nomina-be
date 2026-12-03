@@ -1,0 +1,28 @@
+import {
+  BusinessRuleDomainError,
+  ConflictDomainError,
+} from '@shared/core/errors/DomainError';
+
+export class StatementBatchStateError extends ConflictDomainError {
+  constructor() {
+    super('A prévia expirou ou não está disponível. Gere outra prévia.');
+  }
+}
+
+export class StatementBalanceChangedError extends ConflictDomainError {
+  constructor() {
+    super('O saldo da conta mudou. Confira a prévia novamente.');
+  }
+}
+
+export class StatementRowDecisionError extends BusinessRuleDomainError {
+  constructor() {
+    super('Confira os lançamentos selecionados antes de importar.');
+  }
+}
+
+export class StatementPreviewChangedError extends ConflictDomainError {
+  constructor() {
+    super('Os lançamentos relacionados mudaram. Confira a prévia novamente.');
+  }
+}
