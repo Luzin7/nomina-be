@@ -34,3 +34,11 @@ export class StatementHistoricalBalanceUnsupportedError extends BusinessRuleDoma
     );
   }
 }
+
+export class StatementFutureDateError extends BusinessRuleDomainError {
+  constructor() {
+    super(
+      'O extrato contém lançamento futuro selecionado. Confira a data ou deixe esse item de fora.',
+    );
+  }
+}

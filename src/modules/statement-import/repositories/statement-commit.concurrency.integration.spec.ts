@@ -1,0 +1,222 @@
+import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
+import { DrizzleStatementCommitRepository } from '@infra/databases/drizzle/repositories/statement-commit.repository';
+import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
+import * as schema from '@infra/databases/drizzle/schema';
+import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
+import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
+import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
+import {
+  PostgreSqlContainer,
+  StartedPostgreSqlContainer,
+} from '@testcontainers/postgresql';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { migrate } from 'drizzle-orm/postgres-js/migrator';
+import { resolve } from 'node:path';
+import postgres from 'postgres';
+
+jest.setTimeout(180_000);
+
+const file = Buffer.from(
+  '<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-10.00\n<FITID>id-1\n<MEMO>Example\n</STMTTRN></BANKTRANLIST></OFX>',
+);
+const fingerprint = () =>
+  statementPreviewFingerprint({
+    workspaceId: 'ws-commit',
+    accountId: 'account-commit',
+    balanceCents: 10_000n,
+    timezone: 'America/Sao_Paulo',
+    file,
+    candidates: [],
+  });
+const request = () => ({
+  workspaceId: 'ws-commit',
+  accountId: 'account-commit',
+  actorId: 'user-commit',
+  file,
+  reviewFingerprint: fingerprint(),
+  balanceMode: 'preserve_current' as const,
+  decisions: [
+    {
+      nativeId: 'id-1',
+      decision: 'import' as const,
+      categoryId: 'category-commit',
+    },
+  ],
+});
+
+describe('atomic statement commit', () => {
+  let container: StartedPostgreSqlContainer;
+  let client: postgres.Sql;
+  let repository: DrizzleStatementCommitRepository;
+
+  beforeAll(async () => {
+    container = await new PostgreSqlContainer('postgres:16-alpine')
+      .withStartupTimeout(120_000)
+      .start();
+    client = postgres(container.getConnectionUri(), {
+      max: 5,
+      onnotice: () => undefined,
+    });
+    const db = drizzle(client, { schema });
+    await migrate(db, { migrationsFolder: resolve(process.cwd(), 'drizzle') });
+    const service = new DrizzleService(db);
+    const date = new DayJsDateProvider();
+    repository = new DrizzleStatementCommitRepository(
+      service,
+      date,
+      new DrizzleStatementCandidateRepository(service, date),
+    );
+  });
+
+  beforeEach(async () => {
+    await client`TRUNCATE users, accounts, balance_movements, workspaces, categories CASCADE`;
+    await client`INSERT INTO users (id, email, password_hash, name) VALUES ('user-commit', 'test@example.com', 'hash', 'Test')`;
+    await client`INSERT INTO workspaces (id, name, time_zone) VALUES ('ws-commit', 'Test', 'America/Sao_Paulo')`;
+    await client`INSERT INTO workspace_users (id, workspace_id, user_id, role) VALUES ('membership-commit', 'ws-commit', 'user-commit', 'USER')`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('account-commit', 'ws-commit', 'Test', 'CHECKING', 10000)`;
+    await client`INSERT INTO balance_movements (workspace_id, account_id, cause, delta, balance_after) VALUES ('ws-commit', 'account-commit', 'OPENING', 10000, 10000)`;
+    await client`INSERT INTO categories (id, workspace_id, name, type) VALUES ('category-commit', 'ws-commit', 'Test', 'EXPENSE')`;
+  });
+
+  afterAll(async () => {
+    await client?.end({ timeout: 5 });
+    await container?.stop();
+  });
+
+  it('commits historical transactions once without changing the current balance under concurrent retries', async () => {
+    const results = await Promise.all([
+      repository.execute(request()),
+      repository.execute(request()),
+    ]);
+    expect(results.map((result) => result.replayed).sort()).toEqual([
+      false,
+      true,
+    ]);
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches WHERE status = 'committed') AS batches, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance, (SELECT sum(delta) FROM balance_movements WHERE account_id = 'account-commit') AS movements`;
+    expect(Number(state.transactions)).toBe(1);
+    expect(Number(state.batches)).toBe(1);
+    expect(Number(state.balance)).toBe(10000);
+    expect(Number(state.movements)).toBe(10000);
+  });
+
+  it('applies the net effect when requested', async () => {
+    await repository.execute({ ...request(), balanceMode: 'apply' });
+    const [state] =
+      await client`SELECT (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance, (SELECT sum(delta) FROM balance_movements WHERE account_id = 'account-commit') AS movements`;
+    expect(Number(state.balance)).toBe(9000);
+    expect(Number(state.movements)).toBe(9000);
+  });
+
+  it('rolls back all writes for a category outside the workspace', async () => {
+    await expect(
+      repository.execute({
+        ...request(),
+        decisions: [
+          { nativeId: 'id-1', decision: 'import', categoryId: 'missing' },
+        ],
+      }),
+    ).rejects.toThrow();
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches) AS batches, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance`;
+    expect(state).toMatchObject({
+      transactions: 0,
+      batches: 0,
+      balance: '10000',
+    });
+  });
+
+  it('rejects a preview whose ledger candidates changed', async () => {
+    const initial = request();
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, amount, date, type, status) VALUES ('existing', 'ws-commit', 'account-commit', 'category-commit', 'Example', 1000, '2026-11-30T12:00:00Z', 'EXPENSE', 'COMPLETED')`;
+    await expect(repository.execute(initial)).rejects.toThrow();
+    const [state] =
+      await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
+    expect(state.batches).toBe(0);
+  });
+
+  it('rejects a user who lost permission before confirmation', async () => {
+    await client`UPDATE workspace_users SET role = 'VIEWER' WHERE user_id = 'user-commit'`;
+    await expect(repository.execute(request())).rejects.toThrow();
+    const [state] =
+      await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
+    expect(state.batches).toBe(0);
+  });
+
+  it('does not record a card payment as an ordinary expense', async () => {
+    const id = SYSTEM_CATEGORY.CREDIT_CARD_PAYMENT.id;
+    await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category, is_hidden) VALUES (${id}, NULL, 'Card payment', 'EXPENSE', true, false) ON CONFLICT (id) DO UPDATE SET is_hidden = false`;
+    await expect(
+      repository.execute({
+        ...request(),
+        decisions: [{ nativeId: 'id-1', decision: 'import', categoryId: id }],
+      }),
+    ).rejects.toThrow();
+    const [state] =
+      await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
+    expect(state.batches).toBe(0);
+  });
+
+  it('rejects a posted bank transaction dated in the future', async () => {
+    const futureFile = Buffer.from(
+      file.toString().replace('20261130', '20990101'),
+    );
+    const reviewFingerprint = statementPreviewFingerprint({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      balanceCents: 10_000n,
+      timezone: 'America/Sao_Paulo',
+      file: futureFile,
+      candidates: [],
+    });
+    await expect(
+      repository.execute({ ...request(), file: futureFile, reviewFingerprint }),
+    ).rejects.toMatchObject({ name: 'StatementFutureDateError' });
+    const [state] =
+      await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
+    expect(state.batches).toBe(0);
+  });
+
+  it('rolls back the whole import when a later insertion fails', async () => {
+    const rows = Array.from(
+      { length: 501 },
+      (_, index) =>
+        `<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-10.00\n<FITID>row-${index}\n<MEMO>${index === 500 ? 'Force failure' : 'Example'}\n</STMTTRN>`,
+    ).join('');
+    const largeFile = Buffer.from(
+      `<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST>${rows}</BANKTRANLIST></OFX>`,
+    );
+    const input = {
+      ...request(),
+      file: largeFile,
+      reviewFingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file: largeFile,
+        candidates: [],
+      }),
+      decisions: Array.from({ length: 501 }, (_, index) => ({
+        nativeId: `row-${index}`,
+        decision: 'import' as const,
+        categoryId: 'category-commit',
+      })),
+    };
+    await client`CREATE FUNCTION fail_test_import() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.title = 'Force failure' THEN RAISE EXCEPTION 'test failure'; END IF; RETURN NEW; END $$`;
+    await client`CREATE TRIGGER fail_test_import BEFORE INSERT ON transactions FOR EACH ROW EXECUTE FUNCTION fail_test_import()`;
+    try {
+      await expect(repository.execute(input)).rejects.toMatchObject({
+        cause: { message: 'test failure' },
+      });
+      const [state] =
+        await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches) AS batches, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance`;
+      expect(state.transactions).toBe(0);
+      expect(state.batches).toBe(0);
+      expect(Number(state.balance)).toBe(10000);
+    } finally {
+      await client`DROP TRIGGER fail_test_import ON transactions`;
+      await client`DROP FUNCTION fail_test_import()`;
+    }
+  });
+});

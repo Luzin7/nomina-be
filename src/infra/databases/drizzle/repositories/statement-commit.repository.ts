@@ -1,0 +1,337 @@
+import {
+  AccountType,
+  BalanceMovementCause,
+  TransactionStatus,
+  TransactionType,
+  UserRole,
+} from '@constants/enums';
+import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
+import * as schema from '@infra/databases/drizzle/schema';
+import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
+import { SYSTEM_CATEGORY_LIST } from '@modules/category/constants/system-categories';
+import {
+  applyBalanceMovement,
+  type DrizzleTransaction,
+} from '@infra/databases/drizzle/repositories/balance-movement';
+import {
+  StatementPreviewChangedError,
+  StatementRowDecisionError,
+  StatementFutureDateError,
+} from '@modules/statement-import/errors/statement-commit.error';
+import { parseOfxStatement } from '@modules/statement-import/parsers/ofx-statement';
+import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
+import { DateProvider } from '@providers/date/contracts/DateProvider';
+import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { createHash, randomUUID } from 'node:crypto';
+
+type Decision = {
+  nativeId: string;
+  decision: 'import' | 'skip';
+  categoryId?: string;
+};
+type CommitRequest = {
+  workspaceId: string;
+  accountId: string;
+  actorId: string;
+  file: Uint8Array;
+  reviewFingerprint: string;
+  balanceMode: 'apply' | 'preserve_current';
+  decisions: Decision[];
+};
+type ParsedRow = ReturnType<typeof parseOfxStatement>['rows'][number];
+type SelectedRow = { row: ParsedRow; rowNumber: number; categoryId: string };
+type LockedAccount = { balance: number; timezone: string };
+
+function selectRows(rows: ParsedRow[], decisions: Decision[]): SelectedRow[] {
+  if (decisions.length !== rows.length) throw new StatementRowDecisionError();
+  const byId = new Map(
+    decisions.map((decision) => [decision.nativeId, decision]),
+  );
+  if (byId.size !== rows.length) throw new StatementRowDecisionError();
+  const selected: SelectedRow[] = [];
+  rows.forEach((row, index) => {
+    const decision = byId.get(row.nativeId);
+    if (!decision || !['import', 'skip'].includes(decision.decision))
+      throw new StatementRowDecisionError();
+    if (decision.decision === 'skip') return;
+    if (!decision.categoryId || row.amountCents === 0)
+      throw new StatementRowDecisionError();
+    selected.push({
+      row,
+      rowNumber: index + 1,
+      categoryId: decision.categoryId,
+    });
+  });
+  if (!selected.length) throw new StatementRowDecisionError();
+  return selected;
+}
+
+function dateRange(rows: ParsedRow[]): { startDate: string; endDate: string } {
+  if (!rows.length) throw new StatementRowDecisionError();
+  let startDate = rows[0].date;
+  let endDate = rows[0].date;
+  for (const row of rows) {
+    if (row.date < startDate) startDate = row.date;
+    if (row.date > endDate) endDate = row.date;
+  }
+  return { startDate, endDate };
+}
+
+export class DrizzleStatementCommitRepository {
+  constructor(
+    private readonly drizzle: DrizzleService,
+    private readonly date: DateProvider,
+    private readonly candidates: StatementCandidateRepository,
+  ) {}
+
+  async execute(
+    request: CommitRequest,
+  ): Promise<{ batchId: string; replayed: boolean }> {
+    if (
+      request.balanceMode !== 'apply' &&
+      request.balanceMode !== 'preserve_current'
+    )
+      throw new StatementRowDecisionError();
+    const statement = parseOfxStatement(request.file);
+    const selected = selectRows(statement.rows, request.decisions);
+    const fileHash = createHash('sha256').update(request.file).digest('hex');
+    return this.drizzle.db.transaction(async (tx) => {
+      await tx.execute(sql`set local lock_timeout = '3s'`);
+      await tx.execute(sql`set local statement_timeout = '15s'`);
+      await this.assertMembership(tx, request);
+      const account = await this.lockAccount(tx, request);
+      const existing = await tx
+        .select({ id: schema.statementImportBatches.id })
+        .from(schema.statementImportBatches)
+        .where(
+          and(
+            eq(schema.statementImportBatches.accountId, request.accountId),
+            eq(schema.statementImportBatches.fileHash, fileHash),
+            eq(schema.statementImportBatches.status, 'committed'),
+          ),
+        )
+        .limit(1);
+      if (existing[0]) return { batchId: existing[0].id, replayed: true };
+      await this.verifyPreview(tx, request, account, statement.rows);
+      await this.validateCategories(tx, request.workspaceId, selected);
+      return this.persist(
+        tx,
+        request,
+        account,
+        statement.bank,
+        fileHash,
+        selected,
+      );
+    });
+  }
+
+  private async assertMembership(
+    tx: DrizzleTransaction,
+    request: CommitRequest,
+  ): Promise<void> {
+    const [membership] = await tx
+      .select({ role: schema.workspaceUsers.role })
+      .from(schema.workspaceUsers)
+      .where(
+        and(
+          eq(schema.workspaceUsers.workspaceId, request.workspaceId),
+          eq(schema.workspaceUsers.userId, request.actorId),
+        ),
+      )
+      .for('share');
+    if (
+      !membership ||
+      ![UserRole.OWNER, UserRole.ADMIN, UserRole.USER].includes(
+        membership.role as UserRole,
+      )
+    )
+      throw new UnauthorizedError();
+  }
+
+  private async lockAccount(
+    tx: DrizzleTransaction,
+    request: CommitRequest,
+  ): Promise<LockedAccount> {
+    const [row] = await tx
+      .select({
+        balance: schema.accounts.balance,
+        type: schema.accounts.type,
+      })
+      .from(schema.accounts)
+      .where(
+        and(
+          eq(schema.accounts.id, request.accountId),
+          eq(schema.accounts.workspaceId, request.workspaceId),
+        ),
+      )
+      .for('update', { of: schema.accounts });
+    if (!row) throw new UnauthorizedError();
+    if (row.type !== AccountType.CHECKING || !Number.isSafeInteger(row.balance))
+      throw new StatementRowDecisionError();
+    const [workspace] = await tx
+      .select({ timezone: schema.workspaces.timezone })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, request.workspaceId))
+      .for('share');
+    if (!workspace) throw new UnauthorizedError();
+    return { balance: row.balance, timezone: workspace.timezone };
+  }
+
+  private async verifyPreview(
+    tx: DrizzleTransaction,
+    request: CommitRequest,
+    account: LockedAccount,
+    rows: ParsedRow[],
+  ): Promise<void> {
+    const candidates = await this.drizzle.runWithin(tx, () =>
+      this.candidates.findCandidates({
+        workspaceId: request.workspaceId,
+        accountId: request.accountId,
+        timezone: account.timezone,
+        ...dateRange(rows),
+      }),
+    );
+    const current = statementPreviewFingerprint({
+      workspaceId: request.workspaceId,
+      accountId: request.accountId,
+      balanceCents: BigInt(account.balance),
+      timezone: account.timezone,
+      file: request.file,
+      candidates,
+    });
+    if (current !== request.reviewFingerprint)
+      throw new StatementPreviewChangedError();
+  }
+
+  private async validateCategories(
+    tx: DrizzleTransaction,
+    workspaceId: string,
+    selected: SelectedRow[],
+  ): Promise<void> {
+    const ids = [...new Set(selected.map((entry) => entry.categoryId))];
+    const categories = await tx
+      .select()
+      .from(schema.categories)
+      .where(
+        and(
+          inArray(schema.categories.id, ids),
+          or(
+            eq(schema.categories.workspaceId, workspaceId),
+            and(
+              isNull(schema.categories.workspaceId),
+              eq(schema.categories.isSystemCategory, true),
+            ),
+          ),
+          eq(schema.categories.isHidden, false),
+        ),
+      )
+      .for('share');
+    const byId = new Map(categories.map((category) => [category.id, category]));
+    for (const entry of selected) {
+      const category = byId.get(entry.categoryId);
+      const type =
+        entry.row.amountCents > 0
+          ? TransactionType.INCOME
+          : TransactionType.EXPENSE;
+      if (
+        !category ||
+        category.type !== type ||
+        SYSTEM_CATEGORY_LIST.some((system) => system.id === category.id)
+      )
+        throw new StatementRowDecisionError();
+    }
+  }
+
+  private async persist(
+    tx: DrizzleTransaction,
+    request: CommitRequest,
+    account: LockedAccount,
+    bank: 'inter' | 'nubank',
+    fileHash: string,
+    selected: SelectedRow[],
+  ): Promise<{ batchId: string; replayed: boolean }> {
+    const batchId = randomUUID();
+    const today = this.date.format(
+      this.date.now(),
+      'YYYY-MM-DD',
+      account.timezone,
+    );
+    if (selected.some((entry) => entry.row.date > today))
+      throw new StatementFutureDateError();
+    const dates = new Map<string, Date>();
+    const values = selected.map(({ row, categoryId, rowNumber }) => {
+      const id = randomUUID();
+      const date =
+        dates.get(row.date) ?? this.date.startOfDay(row.date, account.timezone);
+      dates.set(row.date, date);
+      return {
+        id,
+        row,
+        categoryId,
+        rowNumber,
+        date,
+        status: TransactionStatus.COMPLETED,
+      };
+    });
+    const net = values.reduce(
+      (sum, entry) => sum + BigInt(entry.row.amountCents),
+      0n,
+    );
+    const next =
+      BigInt(account.balance) + (request.balanceMode === 'apply' ? net : 0n);
+    const max = BigInt(Number.MAX_SAFE_INTEGER);
+    if (next > max || next < -max || net > max || net < -max)
+      throw new StatementRowDecisionError();
+    await tx.insert(schema.statementImportBatches).values({
+      id: batchId,
+      accountId: request.accountId,
+      actorId: request.actorId,
+      fileHash,
+      bank,
+      status: 'committed',
+      expiresAt: new Date(),
+    });
+    for (let index = 0; index < values.length; index += 500) {
+      const chunk = values.slice(index, index + 500);
+      await tx.insert(schema.transactions).values(
+        chunk.map((entry) => ({
+          id: entry.id,
+          workspaceId: request.workspaceId,
+          accountId: request.accountId,
+          categoryId: entry.categoryId,
+          title: entry.row.description,
+          amount: Math.abs(entry.row.amountCents),
+          date: entry.date,
+          type:
+            entry.row.amountCents > 0
+              ? TransactionType.INCOME
+              : TransactionType.EXPENSE,
+          status: entry.status,
+          createdBy: request.actorId,
+        })),
+      );
+      await tx.insert(schema.statementImportRows).values(
+        chunk.map((entry) => ({
+          batchId,
+          accountId: request.accountId,
+          rowNumber: entry.rowNumber,
+          date: entry.row.date,
+          amountCents: entry.row.amountCents,
+          description: entry.row.description,
+          transactionId: entry.id,
+          status: 'committed',
+        })),
+      );
+    }
+    if (request.balanceMode === 'apply' && net !== 0n)
+      await applyBalanceMovement(tx, {
+        accountId: request.accountId,
+        delta: net,
+        cause: BalanceMovementCause.STATEMENT_IMPORT,
+        transactionId: null,
+        actorId: request.actorId,
+      });
+    return { batchId, replayed: false };
+  }
+}
