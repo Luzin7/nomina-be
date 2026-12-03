@@ -6,6 +6,7 @@ import { DashboardModule } from '@modules/dashboard/Dashboard.module';
 import { GoalModule } from '@modules/goal/Goal.module';
 import { ReportModule } from '@modules/report/Report.module';
 import { SpendableModule } from '@modules/spendable/Spendable.module';
+import { StatementImportModule } from '@modules/statement-import/StatementImport.module';
 import { SubscriptionModule } from '@modules/subscription/Subscription.module';
 import { TransactionModule } from '@modules/transaction/Transaction.module';
 import { UserModule } from '@modules/user/User.module';
@@ -53,6 +54,7 @@ import { buildRateLimitOptions } from './throttling/rate-limit.options';
     SubscriptionModule,
     GoalModule,
     SpendableModule,
+    StatementImportModule,
     DashboardModule,
   ],
   providers: [
