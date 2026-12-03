@@ -5,6 +5,11 @@ import * as schema from '@infra/databases/drizzle/schema';
 import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
 import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
+import { RecurringTransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/recurring-transaction.repository';
+import { RecurringTransactionMapper } from '@infra/databases/drizzle/mappers/recurring-transaction.mapper';
+import { Transaction } from '@modules/transaction/entities/Transaction';
+import { TransactionStatus, TransactionType } from '@constants/enums';
+import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
 import {
   PostgreSqlContainer,
   StartedPostgreSqlContainer,
@@ -48,6 +53,8 @@ describe('atomic statement commit', () => {
   let container: StartedPostgreSqlContainer;
   let client: postgres.Sql;
   let repository: DrizzleStatementCommitRepository;
+  let recurringRepository: RecurringTransactionRepositoryImplementation;
+  let transactionRepository: TransactionRepositoryImplementation;
 
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
@@ -66,6 +73,10 @@ describe('atomic statement commit', () => {
       date,
       new DrizzleStatementCandidateRepository(service, date),
     );
+    recurringRepository = new RecurringTransactionRepositoryImplementation(
+      service,
+    );
+    transactionRepository = new TransactionRepositoryImplementation(service);
   });
 
   beforeEach(async () => {
@@ -107,6 +118,27 @@ describe('atomic statement commit', () => {
     expect(Number(state.balance)).toBe(9000);
     expect(Number(state.movements)).toBe(9000);
   });
+
+  it.each([
+    ['apply', 10000],
+    ['preserve_current', 11000],
+  ] as const)(
+    'reverses an imported transaction after %s',
+    async (balanceMode, expectedBalance) => {
+      await repository.execute({ ...request(), balanceMode });
+      const [transaction] =
+        await client`SELECT id FROM transactions WHERE account_id = 'account-commit'`;
+      const result = await transactionRepository.deleteWithBalanceEffect(
+        transaction.id,
+        { actorId: 'user-commit' },
+      );
+      expect(result.isRight()).toBe(true);
+      const [state] =
+        await client`SELECT (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance, (SELECT sum(delta) FROM balance_movements WHERE account_id = 'account-commit') AS movements`;
+      expect(Number(state.balance)).toBe(expectedBalance);
+      expect(Number(state.movements)).toBe(expectedBalance);
+    },
+  );
 
   it('rolls back all writes for a category outside the workspace', async () => {
     await expect(
@@ -217,6 +249,49 @@ describe('atomic statement commit', () => {
     } finally {
       await client`DROP TRIGGER fail_test_import ON transactions`;
       await client`DROP FUNCTION fail_test_import()`;
+    }
+  });
+
+  it('waits for account review before inserting a generated recurrence', async () => {
+    await client`INSERT INTO recurring_transactions (id, workspace_id, account_id, category_id, type, title, amount, frequency, start_date) VALUES ('rule-commit', 'ws-commit', 'account-commit', 'category-commit', 'EXPENSE', 'Example', 1000, 'MONTHLY', '2026-11-30T12:00:00Z')`;
+    const [raw] = await drizzle(client, { schema })
+      .select()
+      .from(schema.recurringTransactions);
+    const rule = RecurringTransactionMapper.toDomain(raw);
+    const transaction = Transaction.create({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      categoryId: 'category-commit',
+      title: 'Example',
+      amount: 1000n,
+      date: new Date('2026-11-30T12:00:00Z'),
+      type: TransactionType.EXPENSE,
+      status: TransactionStatus.PENDING,
+      recurringId: 'rule-commit',
+    });
+    if (transaction.isLeft()) throw transaction.value;
+    const connection = await client.reserve();
+    let pending: Promise<unknown> | undefined;
+    try {
+      await connection`BEGIN`;
+      const [backend] = await connection`SELECT pg_backend_pid() AS pid`;
+      await connection`SELECT id FROM accounts WHERE id = 'account-commit' FOR UPDATE`;
+      pending = recurringRepository.createGeneratedTransactions(
+        [transaction.value],
+        rule,
+      );
+      let waiting = false;
+      for (let attempt = 0; attempt < 30 && !waiting; attempt += 1) {
+        const [state] =
+          await client`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ${Number(backend.pid)} = ANY(pg_blocking_pids(pid))) AS waiting`;
+        waiting = state.waiting;
+        if (!waiting) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(waiting).toBe(true);
+    } finally {
+      await connection`COMMIT`;
+      connection.release();
+      await pending;
     }
   });
 });
