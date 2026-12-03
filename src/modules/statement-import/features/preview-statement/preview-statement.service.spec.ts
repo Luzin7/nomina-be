@@ -4,6 +4,8 @@ import {
   makeCreditCard,
 } from '@modules/account/test-helpers/mock-factories';
 import { PreviewStatementService } from './preview-statement.service';
+import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 
 const file = Buffer.from(
   'OFXHEADER:100\n<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-84.90\n<FITID>id-1\n<MEMO>Mercado\n</STMTTRN></BANKTRANLIST></OFX>',
@@ -13,10 +15,20 @@ describe('preview statement', () => {
   const accounts = {
     findById: jest.fn(),
   } as unknown as jest.Mocked<AccountRepository>;
-  const service = new PreviewStatementService(accounts);
+  const candidates = {
+    findCandidates: jest.fn(),
+  } as unknown as jest.Mocked<StatementCandidateRepository>;
+  const timezone = {
+    execute: jest.fn(),
+  } as unknown as jest.Mocked<GetWorkspaceTimezoneService>;
+  const service = new PreviewStatementService(accounts, candidates, timezone);
   const request = { workspaceId: 'ws-1', accountId: 'acc-2', file };
 
-  beforeEach(() => jest.resetAllMocks());
+  beforeEach(() => {
+    jest.resetAllMocks();
+    candidates.findCandidates.mockResolvedValue([]);
+    timezone.execute.mockResolvedValue('America/Sao_Paulo');
+  });
 
   it('returns parsed rows without changing the account balance', async () => {
     const account = makeCheckingAccount();
@@ -32,10 +44,42 @@ describe('preview statement', () => {
           amountCents: -8490,
           nativeId: 'id-1',
           description: 'Mercado',
+          match: { classification: 'new', candidateCount: 0, candidates: [] },
         },
       ],
     });
     expect(account.balance).toBe(100000n);
+  });
+
+  it('shows a matching ledger entry as ambiguous without automatically discarding it', async () => {
+    accounts.findById.mockResolvedValue(makeCheckingAccount());
+    candidates.findCandidates.mockResolvedValue([
+      {
+        id: 'tx-1',
+        date: '2026-11-30',
+        amountCents: -8490,
+        title: 'Mercado manual',
+        status: 'COMPLETED',
+        updatedAt: null,
+      },
+    ]);
+    const result = await service.execute(request);
+    expect(result.isRight()).toBe(true);
+    if (result.isLeft()) throw result.value;
+    expect(result.value.rows[0].match).toEqual({
+      classification: 'ambiguous',
+      candidateCount: 1,
+      candidates: [
+        { id: 'tx-1', title: 'Mercado manual', status: 'COMPLETED' },
+      ],
+    });
+    expect(candidates.findCandidates).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      accountId: 'acc-2',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-30',
+      endDate: '2026-11-30',
+    });
   });
 
   it('rejects another workspace before parsing the file', async () => {

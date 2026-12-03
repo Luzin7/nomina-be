@@ -1,10 +1,12 @@
 import { AccountType } from '@constants/enums';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
-import { InvalidStatementFileError } from '@modules/statement-import/errors/invalid-statement-file.error';
-import { InvalidStatementValueError } from '@modules/statement-import/errors/invalid-statement-value.error';
 import { UnsupportedStatementAccountError } from '@modules/statement-import/errors/unsupported-statement-account.error';
 import { parseOfxStatement } from '@modules/statement-import/parsers/ofx-statement';
+import { groupStatementMatches } from '@modules/statement-import/preview/group-statement-matches';
+import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { Injectable } from '@nestjs/common';
+import { BusinessRuleDomainError } from '@shared/core/errors/DomainError';
 import { Either, left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 
@@ -13,13 +15,32 @@ type PreviewRequest = {
   accountId: string;
   file: Uint8Array;
 };
-type PreviewResponse = ReturnType<typeof parseOfxStatement> & {
+type ParsedStatement = ReturnType<typeof parseOfxStatement>;
+type PreviewResponse = Omit<ParsedStatement, 'rows'> & {
+  rows: ReturnType<typeof groupStatementMatches>;
   accountIdentityVerified: false;
 };
 
+function dateRange(
+  rows: ParsedStatement['rows'],
+): { startDate: string; endDate: string } | null {
+  if (rows.length === 0) return null;
+  let startDate = rows[0].date;
+  let endDate = rows[0].date;
+  for (const row of rows) {
+    if (row.date < startDate) startDate = row.date;
+    if (row.date > endDate) endDate = row.date;
+  }
+  return { startDate, endDate };
+}
+
 @Injectable()
 export class PreviewStatementService {
-  constructor(private readonly accounts: AccountRepository) {}
+  constructor(
+    private readonly accounts: AccountRepository,
+    private readonly candidates: StatementCandidateRepository,
+    private readonly timezone: GetWorkspaceTimezoneService,
+  ) {}
 
   async execute({
     workspaceId,
@@ -33,16 +54,28 @@ export class PreviewStatementService {
       return left(new UnsupportedStatementAccountError());
 
     try {
+      const statement = parseOfxStatement(file);
+      const range = dateRange(statement.rows);
+      if (!range)
+        return right({
+          ...statement,
+          rows: [],
+          accountIdentityVerified: false,
+        });
+      const timezone = await this.timezone.execute(workspaceId);
+      const matches = await this.candidates.findCandidates({
+        workspaceId,
+        accountId,
+        timezone,
+        ...range,
+      });
       return right({
-        ...parseOfxStatement(file),
+        ...statement,
+        rows: groupStatementMatches(statement.rows, matches),
         accountIdentityVerified: false,
       });
     } catch (error) {
-      if (
-        error instanceof InvalidStatementFileError ||
-        error instanceof InvalidStatementValueError
-      )
-        return left(error);
+      if (error instanceof BusinessRuleDomainError) return left(error);
       throw error;
     }
   }
