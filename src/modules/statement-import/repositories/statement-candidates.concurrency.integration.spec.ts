@@ -1,3 +1,7 @@
+import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
+import { makeCheckingAccount } from '@modules/account/test-helpers/mock-factories';
+import { PreviewStatementService } from '@modules/statement-import/features/preview-statement/preview-statement.service';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import * as schema from '@infra/databases/drizzle/schema';
 import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
@@ -79,6 +83,40 @@ describe('statement matching candidates', () => {
       ]),
     );
     expect(result).toHaveLength(4);
+  });
+
+  it('builds a read-only preview with real database candidates', async () => {
+    const accounts = {
+      findById: jest.fn().mockResolvedValue(
+        makeCheckingAccount({
+          id: 'account-a',
+          workspaceId: 'ws-candidates',
+          balance: 0n,
+        }),
+      ),
+    } as unknown as AccountRepository;
+    const timezone = {
+      execute: jest.fn().mockResolvedValue('America/Sao_Paulo'),
+    } as unknown as GetWorkspaceTimezoneService;
+    const service = new PreviewStatementService(accounts, repository, timezone);
+    const file = Buffer.from(
+      '<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-5.00\n<FITID>id-1\n<MEMO>Expense\n</STMTTRN></BANKTRANLIST></OFX>',
+    );
+    const result = await service.execute({
+      workspaceId: 'ws-candidates',
+      accountId: 'account-a',
+      file,
+    });
+    expect(result.isRight()).toBe(true);
+    if (result.isLeft()) throw result.value;
+    expect(result.value.rows[0].match).toEqual({
+      classification: 'ambiguous',
+      candidateCount: 1,
+      candidates: [{ id: 'expense', title: 'Expense', status: 'COMPLETED' }],
+    });
+    const [account] =
+      await client`SELECT balance FROM accounts WHERE id = 'account-a'`;
+    expect(Number(account.balance)).toBe(0);
   });
 
   it('does not return account rows for a different workspace', async () => {
