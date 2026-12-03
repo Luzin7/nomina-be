@@ -14,6 +14,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
+import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
 
 jest.setTimeout(180_000);
 
@@ -128,6 +129,24 @@ describe('statement matching candidates', () => {
       endDate: '2026-12-01',
     });
     expect(result).toEqual([]);
+  });
+
+  it('reverses a historical expense on deletion when the opening balance already included it', async () => {
+    const ledger = new TransactionRepositoryImplementation(
+      new DrizzleService(drizzle(client, { schema })),
+    );
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, amount, date, type, status)
+      VALUES ('historical-expense', 'ws-candidates', 'account-b', 'category-a', 'Historical', 500, '2026-11-01T12:00:00Z', 'EXPENSE', 'COMPLETED')`;
+    const deleted = await ledger.deleteWithBalanceEffect('historical-expense', {
+      actorId: 'test-actor',
+    });
+    expect(deleted.isRight()).toBe(true);
+    const [account] =
+      await client`SELECT balance FROM accounts WHERE id = 'account-b'`;
+    const [movements] =
+      await client`SELECT COALESCE(sum(delta), 0) AS total FROM balance_movements WHERE account_id = 'account-b'`;
+    expect(Number(account.balance)).toBe(500);
+    expect(Number(movements.total)).toBe(500);
   });
   it('fails rather than silently truncating a period with too many candidates', async () => {
     await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, amount, date, type, status)
