@@ -3,6 +3,7 @@ import { AccountRepository } from '@modules/account/repositories/contracts/Accou
 import { UnsupportedStatementAccountError } from '@modules/statement-import/errors/unsupported-statement-account.error';
 import { parseOfxStatement } from '@modules/statement-import/parsers/ofx-statement';
 import { groupStatementMatches } from '@modules/statement-import/preview/group-statement-matches';
+import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
 import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { Injectable } from '@nestjs/common';
@@ -19,6 +20,7 @@ type ParsedStatement = ReturnType<typeof parseOfxStatement>;
 type PreviewResponse = Omit<ParsedStatement, 'rows'> & {
   rows: ReturnType<typeof groupStatementMatches>;
   accountIdentityVerified: false;
+  reviewFingerprint: string;
 };
 
 function dateRange(
@@ -56,13 +58,21 @@ export class PreviewStatementService {
     try {
       const statement = parseOfxStatement(file);
       const range = dateRange(statement.rows);
+      const timezone = await this.timezone.execute(workspaceId);
       if (!range)
         return right({
           ...statement,
           rows: [],
           accountIdentityVerified: false,
+          reviewFingerprint: statementPreviewFingerprint({
+            workspaceId,
+            accountId,
+            balanceCents: account.balance,
+            timezone,
+            file,
+            candidates: [],
+          }),
         });
-      const timezone = await this.timezone.execute(workspaceId);
       const matches = await this.candidates.findCandidates({
         workspaceId,
         accountId,
@@ -73,6 +83,14 @@ export class PreviewStatementService {
         ...statement,
         rows: groupStatementMatches(statement.rows, matches),
         accountIdentityVerified: false,
+        reviewFingerprint: statementPreviewFingerprint({
+          workspaceId,
+          accountId,
+          balanceCents: account.balance,
+          timezone,
+          file,
+          candidates: matches,
+        }),
       });
     } catch (error) {
       if (error instanceof BusinessRuleDomainError) return left(error);

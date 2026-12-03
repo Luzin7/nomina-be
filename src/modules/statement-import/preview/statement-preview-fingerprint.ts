@@ -1,0 +1,42 @@
+import { createHash } from 'node:crypto';
+import { type StatementCandidate } from '@modules/statement-import/repositories/statement-candidate.repository';
+
+type PreviewState = {
+  workspaceId: string;
+  accountId: string;
+  balanceCents: bigint;
+  timezone: string;
+  file: Uint8Array;
+  candidates: readonly StatementCandidate[];
+};
+
+export function statementPreviewFingerprint(state: PreviewState): string {
+  const hash = createHash('sha256');
+  const fileHash = createHash('sha256').update(state.file).digest('hex');
+  hash.update(
+    JSON.stringify([
+      'statement-preview-v1',
+      state.workspaceId,
+      state.accountId,
+      state.balanceCents.toString(),
+      state.timezone,
+      fileHash,
+    ]),
+  );
+  const candidates = [...state.candidates].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  for (const candidate of candidates) {
+    hash.update(
+      JSON.stringify([
+        candidate.id,
+        candidate.date,
+        candidate.amountCents,
+        candidate.title,
+        candidate.status,
+        candidate.updatedAt?.toISOString() ?? null,
+      ]),
+    );
+  }
+  return hash.digest('hex');
+}

@@ -38,6 +38,7 @@ describe('preview statement', () => {
     expect(result.value).toEqual({
       bank: 'inter',
       accountIdentityVerified: false,
+      reviewFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
       rows: [
         {
           date: '2026-11-30',
@@ -49,6 +50,20 @@ describe('preview statement', () => {
       ],
     });
     expect(account.balance).toBe(100000n);
+  });
+
+  it('changes the review fingerprint when the account balance changes', async () => {
+    accounts.findById.mockResolvedValue(makeCheckingAccount());
+    const first = await service.execute(request);
+    accounts.findById.mockResolvedValue(
+      makeCheckingAccount({ balance: 99999n }),
+    );
+    const second = await service.execute(request);
+    if (first.isLeft()) throw first.value;
+    if (second.isLeft()) throw second.value;
+    expect(first.value.reviewFingerprint).not.toBe(
+      second.value.reviewFingerprint,
+    );
   });
 
   it('shows a matching ledger entry as ambiguous without automatically discarding it', async () => {

@@ -16,7 +16,12 @@ describe('preview statement controller', () => {
   it('passes the authenticated workspace and file to the service', async () => {
     const file = { buffer: Buffer.from('example') };
     service.execute.mockResolvedValue(
-      right({ bank: 'inter', accountIdentityVerified: false, rows: [] }),
+      right({
+        bank: 'inter',
+        accountIdentityVerified: false,
+        reviewFingerprint: 'a'.repeat(64),
+        rows: [],
+      }),
     );
     const response = await controller.handle(user, params, file);
     expect(service.execute).toHaveBeenCalledWith({
