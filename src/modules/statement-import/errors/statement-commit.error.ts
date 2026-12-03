@@ -42,3 +42,11 @@ export class StatementFutureDateError extends BusinessRuleDomainError {
     );
   }
 }
+
+export class StatementPaymentReviewError extends BusinessRuleDomainError {
+  constructor() {
+    super(
+      'Pode ser uma transferência ou pagamento de fatura. Confirme que é uma receita ou despesa comum antes de importar.',
+    );
+  }
+}

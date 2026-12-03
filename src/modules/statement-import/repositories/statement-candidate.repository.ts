@@ -12,6 +12,7 @@ export type StatementCandidate = {
   amountCents: number;
   title: string;
   status: string;
+  kind: 'ordinary' | 'own_transfer' | 'card_payment';
   updatedAt: Date | null;
 };
 

@@ -34,6 +34,7 @@ export function statementPreviewFingerprint(state: PreviewState): string {
         candidate.amountCents,
         candidate.title,
         candidate.status,
+        candidate.kind,
         candidate.updatedAt?.toISOString() ?? null,
       ]),
     );

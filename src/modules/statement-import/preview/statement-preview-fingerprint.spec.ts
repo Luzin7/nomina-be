@@ -6,6 +6,7 @@ const candidate = {
   amountCents: -2000,
   title: 'Example',
   status: 'COMPLETED',
+  kind: 'ordinary' as const,
   updatedAt: null,
 };
 
@@ -42,6 +43,13 @@ describe('statement preview fingerprint', () => {
       {
         ...value,
         candidates: [candidate, { ...candidate, id: 'tx-2', title: 'Changed' }],
+      },
+      {
+        ...value,
+        candidates: [
+          candidate,
+          { ...candidate, id: 'tx-2', kind: 'card_payment' as const },
+        ],
       },
       {
         ...value,

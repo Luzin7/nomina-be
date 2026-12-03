@@ -61,7 +61,13 @@ describe('preview statement', () => {
           amountCents: -8490,
           nativeId: 'id-1',
           description: 'Mercado',
-          match: { classification: 'new', candidateCount: 0, candidates: [] },
+          alerts: [],
+          match: {
+            classification: 'new',
+            candidateCount: 0,
+            candidates: [],
+            suspectedKinds: [],
+          },
         },
       ],
     });
@@ -99,6 +105,7 @@ describe('preview statement', () => {
         amountCents: -8490,
         title: 'Mercado manual',
         status: 'COMPLETED',
+        kind: 'ordinary',
         updatedAt: null,
       },
     ]);
@@ -108,16 +115,23 @@ describe('preview statement', () => {
     expect(result.value.rows[0].match).toEqual({
       classification: 'ambiguous',
       candidateCount: 1,
+      suspectedKinds: ['ordinary'],
       candidates: [
-        { id: 'tx-1', title: 'Mercado manual', status: 'COMPLETED' },
+        {
+          id: 'tx-1',
+          title: 'Mercado manual',
+          status: 'COMPLETED',
+          kind: 'ordinary',
+          date: '2026-11-30',
+        },
       ],
     });
     expect(candidates.findCandidates).toHaveBeenCalledWith({
       workspaceId: 'ws-1',
       accountId: 'acc-2',
       timezone: 'America/Sao_Paulo',
-      startDate: '2026-11-30',
-      endDate: '2026-11-30',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
     });
   });
 

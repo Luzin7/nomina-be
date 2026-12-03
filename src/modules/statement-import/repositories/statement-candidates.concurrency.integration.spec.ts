@@ -17,6 +17,7 @@ import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/re
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
 import { TransactionStatus } from '@constants/enums';
+import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 
 jest.setTimeout(180_000);
 
@@ -40,7 +41,7 @@ describe('statement matching candidates', () => {
       new DayJsDateProvider(),
     );
     await client`INSERT INTO workspaces (id, name) VALUES ('ws-candidates', 'test'), ('ws-other', 'other')`;
-    await client`INSERT INTO accounts (id, workspace_id, name, type) VALUES ('account-a', 'ws-candidates', 'A', 'CHECKING'), ('account-b', 'ws-candidates', 'B', 'CHECKING'), ('account-other', 'ws-other', 'C', 'CHECKING')`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type) VALUES ('account-a', 'ws-candidates', 'A', 'CHECKING'), ('account-b', 'ws-candidates', 'B', 'CHECKING'), ('account-card', 'ws-candidates', 'Card', 'CREDIT_CARD'), ('account-other', 'ws-other', 'C', 'CHECKING')`;
     await client`INSERT INTO categories (id, workspace_id, name, type) VALUES ('category-a', 'ws-candidates', 'Test', 'EXPENSE'), ('category-other', 'ws-other', 'Test', 'EXPENSE')`;
     await client`INSERT INTO transactions (id, workspace_id, account_id, destination_account_id, category_id, title, amount, date, type, status) VALUES
       ('expense', 'ws-candidates', 'account-a', NULL, 'category-a', 'Expense', 500, '2026-12-01T02:30:00Z', 'EXPENSE', 'COMPLETED'),
@@ -49,7 +50,8 @@ describe('statement matching candidates', () => {
       ('income', 'ws-candidates', 'account-a', NULL, 'category-a', 'Income', 300, '2026-11-30T12:00:00Z', 'INCOME', 'PENDING'),
       ('next-day', 'ws-candidates', 'account-a', NULL, 'category-a', 'Next day', 500, '2026-12-01T03:00:00Z', 'EXPENSE', 'COMPLETED'),
       ('other-account', 'ws-candidates', 'account-b', NULL, 'category-a', 'Other account', 500, '2026-11-30T12:00:00Z', 'EXPENSE', 'COMPLETED'),
-      ('other-workspace', 'ws-other', 'account-other', NULL, 'category-other', 'Other workspace', 500, '2026-11-30T12:00:00Z', 'EXPENSE', 'COMPLETED')`;
+      ('other-workspace', 'ws-other', 'account-other', NULL, 'category-other', 'Other workspace', 500, '2026-11-30T12:00:00Z', 'EXPENSE', 'COMPLETED'),
+      ('card-payment', 'ws-candidates', 'account-a', 'account-card', 'category-a', 'Card payment', 900, '2026-11-30T12:00:00Z', 'TRANSFER', 'COMPLETED')`;
   });
 
   afterAll(async () => {
@@ -77,7 +79,16 @@ describe('statement matching candidates', () => {
           date: '2026-11-30',
           amountCents: 750,
         }),
-        expect.objectContaining({ id: 'outgoing', amountCents: -225 }),
+        expect.objectContaining({
+          id: 'outgoing',
+          amountCents: -225,
+          kind: 'own_transfer',
+        }),
+        expect.objectContaining({
+          id: 'card-payment',
+          amountCents: -900,
+          kind: 'card_payment',
+        }),
         expect.objectContaining({
           id: 'income',
           amountCents: 300,
@@ -85,7 +96,7 @@ describe('statement matching candidates', () => {
         }),
       ]),
     );
-    expect(result).toHaveLength(4);
+    expect(result).toHaveLength(5);
   });
 
   it('builds a read-only preview with real database candidates', async () => {
@@ -124,7 +135,16 @@ describe('statement matching candidates', () => {
     expect(result.value.rows[0].match).toEqual({
       classification: 'ambiguous',
       candidateCount: 1,
-      candidates: [{ id: 'expense', title: 'Expense', status: 'COMPLETED' }],
+      suspectedKinds: ['ordinary'],
+      candidates: [
+        {
+          id: 'expense',
+          title: 'Expense',
+          status: 'COMPLETED',
+          kind: 'ordinary',
+          date: '2026-11-30',
+        },
+      ],
     });
     const [account] =
       await client`SELECT balance FROM accounts WHERE id = 'account-a'`;
@@ -140,6 +160,22 @@ describe('statement matching candidates', () => {
       endDate: '2026-12-01',
     });
     expect(result).toEqual([]);
+  });
+
+  it('flags a legacy card-payment category even when the transaction type is expense', async () => {
+    const id = SYSTEM_CATEGORY.CREDIT_CARD_PAYMENT.id;
+    await client`INSERT INTO categories (id, name, type, is_system_category) VALUES (${id}, 'Card', 'EXPENSE', true) ON CONFLICT (id) DO NOTHING`;
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, amount, date, type, status) VALUES ('legacy-card', 'ws-candidates', 'account-a', ${id}, 'Card', 1300, '2026-11-30T12:00:00Z', 'EXPENSE', 'COMPLETED')`;
+    const result = await repository.findCandidates({
+      workspaceId: 'ws-candidates',
+      accountId: 'account-a',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-30',
+      endDate: '2026-11-30',
+    });
+    expect(result).toContainEqual(
+      expect.objectContaining({ id: 'legacy-card', kind: 'card_payment' }),
+    );
   });
 
   it('reverses a historical expense on deletion when the opening balance already included it', async () => {

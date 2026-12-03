@@ -17,10 +17,13 @@ import {
   StatementPreviewChangedError,
   StatementRowDecisionError,
   StatementFutureDateError,
+  StatementPaymentReviewError,
 } from '@modules/statement-import/errors/statement-commit.error';
 import { parseOfxStatement } from '@modules/statement-import/parsers/ofx-statement';
 import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
+import { expandedStatementDateRange } from '@modules/statement-import/preview/statement-date-range';
+import { groupStatementMatches } from '@modules/statement-import/preview/group-statement-matches';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
@@ -30,6 +33,7 @@ type Decision = {
   nativeId: string;
   decision: 'import' | 'skip';
   categoryId?: string;
+  confirmedOrdinary?: boolean;
 };
 type CommitRequest = {
   workspaceId: string;
@@ -66,17 +70,6 @@ function selectRows(rows: ParsedRow[], decisions: Decision[]): SelectedRow[] {
   });
   if (!selected.length) throw new StatementRowDecisionError();
   return selected;
-}
-
-function dateRange(rows: ParsedRow[]): { startDate: string; endDate: string } {
-  if (!rows.length) throw new StatementRowDecisionError();
-  let startDate = rows[0].date;
-  let endDate = rows[0].date;
-  for (const row of rows) {
-    if (row.date < startDate) startDate = row.date;
-    if (row.date > endDate) endDate = row.date;
-  }
-  return { startDate, endDate };
 }
 
 export class DrizzleStatementCommitRepository {
@@ -186,12 +179,14 @@ export class DrizzleStatementCommitRepository {
     account: LockedAccount,
     rows: ParsedRow[],
   ): Promise<void> {
+    const range = expandedStatementDateRange(rows);
+    if (!range) throw new StatementRowDecisionError();
     const candidates = await this.drizzle.runWithin(tx, () =>
       this.candidates.findCandidates({
         workspaceId: request.workspaceId,
         accountId: request.accountId,
         timezone: account.timezone,
-        ...dateRange(rows),
+        ...range,
       }),
     );
     const current = statementPreviewFingerprint({
@@ -208,6 +203,19 @@ export class DrizzleStatementCommitRepository {
     );
     if (current !== reviewedFingerprint)
       throw new StatementPreviewChangedError();
+    const decisions = new Map(
+      request.decisions.map((decision) => [decision.nativeId, decision]),
+    );
+    for (const row of groupStatementMatches(rows, candidates)) {
+      const decision = decisions.get(row.nativeId);
+      if (decision?.decision !== 'import') continue;
+      const hasPayment =
+        row.alerts.length > 0 ||
+        row.match.suspectedKinds.includes('card_payment') ||
+        row.match.suspectedKinds.includes('own_transfer');
+      if (hasPayment && decision.confirmedOrdinary !== true)
+        throw new StatementPaymentReviewError();
+    }
   }
 
   private async validateCategories(

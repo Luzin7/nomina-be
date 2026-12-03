@@ -1,4 +1,8 @@
-import { TransactionStatus, TransactionType } from '@constants/enums';
+import {
+  AccountType,
+  TransactionStatus,
+  TransactionType,
+} from '@constants/enums';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import * as schema from '@infra/databases/drizzle/schema';
 import {
@@ -13,8 +17,14 @@ import {
 import { Injectable } from '@nestjs/common';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { and, eq, gte, lt, or } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 
 const MAX_CANDIDATES = 50_000;
+const destinationAccount = alias(
+  schema.accounts,
+  'statement_destination_account',
+);
 type CandidateRow = Pick<
   typeof schema.transactions.$inferSelect,
   | 'id'
@@ -26,7 +36,18 @@ type CandidateRow = Pick<
   | 'status'
   | 'title'
   | 'updatedAt'
->;
+  | 'categoryId'
+> & { destinationType: string | null };
+
+function candidateKind(row: CandidateRow): StatementCandidate['kind'] {
+  if (row.categoryId === SYSTEM_CATEGORY.CREDIT_CARD_PAYMENT.id)
+    return 'card_payment';
+  if (row.type !== TransactionType.TRANSFER) return 'ordinary';
+  if (!row.destinationAccountId || !row.destinationType)
+    throw new InvalidStatementCandidateError();
+  if (row.destinationType === AccountType.CREDIT_CARD) return 'card_payment';
+  return 'own_transfer';
+}
 
 function signedAmount(row: CandidateRow, accountId: string): number {
   if (!Number.isSafeInteger(row.amount) || row.amount <= 0)
@@ -74,6 +95,8 @@ export class DrizzleStatementCandidateRepository extends StatementCandidateRepos
           status: schema.transactions.status,
           title: schema.transactions.title,
           updatedAt: schema.transactions.updatedAt,
+          categoryId: schema.transactions.categoryId,
+          destinationType: destinationAccount.type,
         })
         .from(schema.transactions)
         .innerJoin(
@@ -81,6 +104,13 @@ export class DrizzleStatementCandidateRepository extends StatementCandidateRepos
           and(
             eq(schema.accounts.id, range.accountId),
             eq(schema.accounts.workspaceId, range.workspaceId),
+          ),
+        )
+        .leftJoin(
+          destinationAccount,
+          and(
+            eq(destinationAccount.id, schema.transactions.destinationAccountId),
+            eq(destinationAccount.workspaceId, range.workspaceId),
           ),
         )
         .where(
@@ -115,6 +145,7 @@ export class DrizzleStatementCandidateRepository extends StatementCandidateRepos
       amountCents: signedAmount(row, range.accountId),
       title: row.title,
       status: row.status,
+      kind: candidateKind(row),
       updatedAt: row.updatedAt,
     };
   }

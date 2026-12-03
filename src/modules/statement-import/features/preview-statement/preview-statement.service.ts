@@ -5,6 +5,7 @@ import { parseOfxStatement } from '@modules/statement-import/parsers/ofx-stateme
 import { groupStatementMatches } from '@modules/statement-import/preview/group-statement-matches';
 import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
+import { expandedStatementDateRange } from '@modules/statement-import/preview/statement-date-range';
 import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { Injectable } from '@nestjs/common';
@@ -25,19 +26,6 @@ type PreviewResponse = Omit<ParsedStatement, 'rows'> & {
   reviewFingerprint: string;
   reviewToken: string;
 };
-
-function dateRange(
-  rows: ParsedStatement['rows'],
-): { startDate: string; endDate: string } | null {
-  if (rows.length === 0) return null;
-  let startDate = rows[0].date;
-  let endDate = rows[0].date;
-  for (const row of rows) {
-    if (row.date < startDate) startDate = row.date;
-    if (row.date > endDate) endDate = row.date;
-  }
-  return { startDate, endDate };
-}
 
 @Injectable()
 export class PreviewStatementService {
@@ -62,7 +50,7 @@ export class PreviewStatementService {
 
     try {
       const statement = parseOfxStatement(file);
-      const range = dateRange(statement.rows);
+      const range = expandedStatementDateRange(statement.rows);
       const timezone = await this.timezone.execute(workspaceId);
       const matches = range
         ? await this.candidates.findCandidates({

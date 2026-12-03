@@ -71,6 +71,7 @@ describe('atomic statement commit', () => {
   let repository: DrizzleStatementCommitRepository;
   let recurringRepository: RecurringTransactionRepositoryImplementation;
   let transactionRepository: TransactionRepositoryImplementation;
+  let candidateRepository: DrizzleStatementCandidateRepository;
 
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
@@ -84,10 +85,14 @@ describe('atomic statement commit', () => {
     await migrate(db, { migrationsFolder: resolve(process.cwd(), 'drizzle') });
     const service = new DrizzleService(db);
     const date = new DayJsDateProvider();
+    candidateRepository = new DrizzleStatementCandidateRepository(
+      service,
+      date,
+    );
     repository = new DrizzleStatementCommitRepository(
       service,
       date,
-      new DrizzleStatementCandidateRepository(service, date),
+      candidateRepository,
       tokens,
     );
     recurringRepository = new RecurringTransactionRepositoryImplementation(
@@ -251,6 +256,60 @@ describe('atomic statement commit', () => {
     const [state] =
       await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
     expect(state.batches).toBe(0);
+  });
+
+  it('requires an explicit unrelated confirmation for a matching card payment', async () => {
+    await client`INSERT INTO accounts (id, workspace_id, name, type) VALUES ('card-commit', 'ws-commit', 'Card', 'CREDIT_CARD')`;
+    await client`INSERT INTO transactions (id, workspace_id, account_id, destination_account_id, category_id, title, amount, date, type, status) VALUES ('card-match', 'ws-commit', 'account-commit', 'card-commit', 'category-commit', 'Invoice', 1000, '2026-11-29T12:00:00Z', 'TRANSFER', 'COMPLETED')`;
+    const candidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const current = statementPreviewFingerprint({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      balanceCents: 10_000n,
+      timezone: 'America/Sao_Paulo',
+      file,
+      candidates,
+    });
+    const reviewToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: current,
+    });
+    const input = { ...request(), reviewToken };
+    await expect(repository.execute(input)).rejects.toMatchObject({
+      name: 'StatementPaymentReviewError',
+    });
+    const result = await repository.execute({
+      ...input,
+      decisions: [{ ...input.decisions[0], confirmedOrdinary: true }],
+    });
+    expect(result.replayed).toBe(false);
+  });
+
+  it('requires explicit review of a possible invoice payment with no matching transaction', async () => {
+    const invoiceFile = Buffer.from(
+      file.toString().replace('MEMO>Example', 'MEMO>Pagamento Fatura'),
+    );
+    const input = {
+      ...request(),
+      file: invoiceFile,
+      reviewToken: token(invoiceFile),
+    };
+    await expect(repository.execute(input)).rejects.toMatchObject({
+      name: 'StatementPaymentReviewError',
+    });
+    const result = await repository.execute({
+      ...input,
+      decisions: [{ ...input.decisions[0], confirmedOrdinary: true }],
+    });
+    expect(result.replayed).toBe(false);
   });
 
   it('rejects a posted bank transaction dated in the future', async () => {

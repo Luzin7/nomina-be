@@ -22,6 +22,7 @@ export function parseStatementDate(value: string): string {
   if (!match) throw new InvalidStatementValueError();
 
   const [, year, month, day] = match;
+  if (year === '0000') throw new InvalidStatementValueError();
   const date = `${year}-${month}-${day}`;
   const parsed = new Date(`${date}T00:00:00.000Z`);
   if (
