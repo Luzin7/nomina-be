@@ -15,6 +15,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
+import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
 import { TransactionStatus } from '@constants/enums';
 
 jest.setTimeout(180_000);
@@ -100,11 +101,20 @@ describe('statement matching candidates', () => {
     const timezone = {
       execute: jest.fn().mockResolvedValue('America/Sao_Paulo'),
     } as unknown as GetWorkspaceTimezoneService;
-    const service = new PreviewStatementService(accounts, repository, timezone);
+    const tokens = {
+      issue: jest.fn().mockReturnValue('signed-preview'),
+    } as unknown as StatementPreviewTokenService;
+    const service = new PreviewStatementService(
+      accounts,
+      repository,
+      timezone,
+      tokens,
+    );
     const file = Buffer.from(
       '<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-5.00\n<FITID>id-1\n<MEMO>Expense\n</STMTTRN></BANKTRANLIST></OFX>',
     );
     const result = await service.execute({
+      actorId: 'user-candidates',
       workspaceId: 'ws-candidates',
       accountId: 'account-a',
       file,

@@ -8,7 +8,7 @@ describe('preview statement controller', () => {
     execute: jest.fn(),
   } as unknown as jest.Mocked<PreviewStatementService>;
   const controller = new PreviewStatementController(service);
-  const user = { workspaceId: 'workspace-1' } as never;
+  const user = { workspaceId: 'workspace-1', sub: 'user-1' } as never;
   const params = { accountId: 'account-1' };
 
   beforeEach(() => jest.resetAllMocks());
@@ -20,12 +20,14 @@ describe('preview statement controller', () => {
         bank: 'inter',
         accountIdentityVerified: false,
         reviewFingerprint: 'a'.repeat(64),
+        reviewToken: 'signed-preview',
         rows: [],
       }),
     );
     const response = await controller.handle(user, params, file);
     expect(service.execute).toHaveBeenCalledWith({
       workspaceId: 'workspace-1',
+      actorId: 'user-1',
       accountId: 'account-1',
       file: file.buffer,
     });

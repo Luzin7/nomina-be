@@ -4,6 +4,7 @@ import { UnsupportedStatementAccountError } from '@modules/statement-import/erro
 import { parseOfxStatement } from '@modules/statement-import/parsers/ofx-statement';
 import { groupStatementMatches } from '@modules/statement-import/preview/group-statement-matches';
 import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
+import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
 import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { Injectable } from '@nestjs/common';
@@ -12,6 +13,7 @@ import { Either, left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 
 type PreviewRequest = {
+  actorId: string;
   workspaceId: string;
   accountId: string;
   file: Uint8Array;
@@ -21,6 +23,7 @@ type PreviewResponse = Omit<ParsedStatement, 'rows'> & {
   rows: ReturnType<typeof groupStatementMatches>;
   accountIdentityVerified: false;
   reviewFingerprint: string;
+  reviewToken: string;
 };
 
 function dateRange(
@@ -42,9 +45,11 @@ export class PreviewStatementService {
     private readonly accounts: AccountRepository,
     private readonly candidates: StatementCandidateRepository,
     private readonly timezone: GetWorkspaceTimezoneService,
+    private readonly tokens: StatementPreviewTokenService,
   ) {}
 
   async execute({
+    actorId,
     workspaceId,
     accountId,
     file,
@@ -59,37 +64,32 @@ export class PreviewStatementService {
       const statement = parseOfxStatement(file);
       const range = dateRange(statement.rows);
       const timezone = await this.timezone.execute(workspaceId);
-      if (!range)
-        return right({
-          ...statement,
-          rows: [],
-          accountIdentityVerified: false,
-          reviewFingerprint: statementPreviewFingerprint({
+      const matches = range
+        ? await this.candidates.findCandidates({
             workspaceId,
             accountId,
-            balanceCents: account.balance,
             timezone,
-            file,
-            candidates: [],
-          }),
-        });
-      const matches = await this.candidates.findCandidates({
+            ...range,
+          })
+        : [];
+      const reviewFingerprint = statementPreviewFingerprint({
         workspaceId,
         accountId,
+        balanceCents: account.balance,
         timezone,
-        ...range,
+        file,
+        candidates: matches,
       });
       return right({
         ...statement,
         rows: groupStatementMatches(statement.rows, matches),
         accountIdentityVerified: false,
-        reviewFingerprint: statementPreviewFingerprint({
+        reviewFingerprint,
+        reviewToken: this.tokens.issue({
+          actorId,
           workspaceId,
           accountId,
-          balanceCents: account.balance,
-          timezone,
-          file,
-          candidates: matches,
+          fingerprint: reviewFingerprint,
         }),
       });
     } catch (error) {

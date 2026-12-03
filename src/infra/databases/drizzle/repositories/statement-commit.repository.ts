@@ -20,6 +20,7 @@ import {
 } from '@modules/statement-import/errors/statement-commit.error';
 import { parseOfxStatement } from '@modules/statement-import/parsers/ofx-statement';
 import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
+import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
@@ -35,7 +36,7 @@ type CommitRequest = {
   accountId: string;
   actorId: string;
   file: Uint8Array;
-  reviewFingerprint: string;
+  reviewToken: string;
   balanceMode: 'apply' | 'preserve_current';
   decisions: Decision[];
 };
@@ -83,6 +84,7 @@ export class DrizzleStatementCommitRepository {
     private readonly drizzle: DrizzleService,
     private readonly date: DateProvider,
     private readonly candidates: StatementCandidateRepository,
+    private readonly tokens: StatementPreviewTokenService,
   ) {}
 
   async execute(
@@ -200,7 +202,11 @@ export class DrizzleStatementCommitRepository {
       file: request.file,
       candidates,
     });
-    if (current !== request.reviewFingerprint)
+    const reviewedFingerprint = this.tokens.verify(
+      request.reviewToken,
+      request,
+    );
+    if (current !== reviewedFingerprint)
       throw new StatementPreviewChangedError();
   }
 

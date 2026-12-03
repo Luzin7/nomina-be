@@ -6,6 +6,7 @@ import {
 import { PreviewStatementService } from './preview-statement.service';
 import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
+import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
 
 const file = Buffer.from(
   'OFXHEADER:100\n<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-84.90\n<FITID>id-1\n<MEMO>Mercado\n</STMTTRN></BANKTRANLIST></OFX>',
@@ -21,13 +22,27 @@ describe('preview statement', () => {
   const timezone = {
     execute: jest.fn(),
   } as unknown as jest.Mocked<GetWorkspaceTimezoneService>;
-  const service = new PreviewStatementService(accounts, candidates, timezone);
-  const request = { workspaceId: 'ws-1', accountId: 'acc-2', file };
+  const tokens = {
+    issue: jest.fn().mockReturnValue('signed-preview'),
+  } as unknown as jest.Mocked<StatementPreviewTokenService>;
+  const service = new PreviewStatementService(
+    accounts,
+    candidates,
+    timezone,
+    tokens,
+  );
+  const request = {
+    actorId: 'user-1',
+    workspaceId: 'ws-1',
+    accountId: 'acc-2',
+    file,
+  };
 
   beforeEach(() => {
     jest.resetAllMocks();
     candidates.findCandidates.mockResolvedValue([]);
     timezone.execute.mockResolvedValue('America/Sao_Paulo');
+    tokens.issue.mockReturnValue('signed-preview');
   });
 
   it('returns parsed rows without changing the account balance', async () => {
@@ -39,6 +54,7 @@ describe('preview statement', () => {
       bank: 'inter',
       accountIdentityVerified: false,
       reviewFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      reviewToken: 'signed-preview',
       rows: [
         {
           date: '2026-11-30',
@@ -50,6 +66,14 @@ describe('preview statement', () => {
       ],
     });
     expect(account.balance).toBe(100000n);
+    expect(tokens.issue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId: 'user-1',
+        workspaceId: 'ws-1',
+        accountId: 'acc-2',
+        fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      }),
+    );
   });
 
   it('changes the review fingerprint when the account balance changes', async () => {

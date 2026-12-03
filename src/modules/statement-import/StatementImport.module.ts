@@ -6,12 +6,14 @@ import { DateModule } from '@providers/date/Date.module';
 import { PreviewStatementController } from './features/preview-statement/preview-statement.controller';
 import { PreviewStatementService } from './features/preview-statement/preview-statement.service';
 import { StatementCandidateRepository } from './repositories/statement-candidate.repository';
+import { StatementPreviewTokenService } from './preview/statement-preview-token.service';
 
 @Module({
   imports: [DatabaseModule, WorkspaceModule, DateModule],
   controllers: [PreviewStatementController],
   providers: [
     PreviewStatementService,
+    StatementPreviewTokenService,
     {
       provide: StatementCandidateRepository,
       useClass: DrizzleStatementCandidateRepository,

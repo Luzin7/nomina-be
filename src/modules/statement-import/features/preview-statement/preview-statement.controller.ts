@@ -36,13 +36,14 @@ export class PreviewStatementController {
     }),
   )
   async handle(
-    @CurrentLoggedUser() { workspaceId }: TokenPayloadSchema,
+    @CurrentLoggedUser() { workspaceId, sub }: TokenPayloadSchema,
     @Param(FindAccountPipe) { accountId }: FindAccountRequest,
     @UploadedFile() file: { buffer: Buffer } | undefined,
   ) {
     if (!file?.buffer) throw new BadRequestException('Escolha um arquivo OFX.');
     const result = await this.service.execute({
       workspaceId,
+      actorId: sub,
       accountId,
       file: file.buffer,
     });

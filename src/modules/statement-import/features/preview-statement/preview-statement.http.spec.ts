@@ -28,7 +28,9 @@ describe('preview statement HTTP', () => {
     }).compile();
     app = moduleRef.createNestApplication();
     app.use((req: Request, _res: Response, next: NextFunction) => {
-      Object.assign(req, { user: { workspaceId: 'ws-1', role } });
+      Object.assign(req, {
+        user: { workspaceId: 'ws-1', sub: 'user-1', role },
+      });
       next();
     });
     app.useGlobalGuards(new RolesGuard(app.get(Reflector)));
@@ -49,6 +51,7 @@ describe('preview statement HTTP', () => {
       .expect(200);
     expect(service.execute).toHaveBeenCalledWith({
       workspaceId: 'ws-1',
+      actorId: 'user-1',
       accountId: ACCOUNT_ID,
       file: Buffer.from('example'),
     });

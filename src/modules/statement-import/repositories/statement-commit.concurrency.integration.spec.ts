@@ -3,6 +3,9 @@ import { DrizzleStatementCommitRepository } from '@infra/databases/drizzle/repos
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
 import * as schema from '@infra/databases/drizzle/schema';
 import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
+import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
+import { JwtService } from '@nestjs/jwt';
+import { generateKeyPairSync } from 'node:crypto';
 import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 import { RecurringTransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/recurring-transaction.repository';
@@ -24,21 +27,34 @@ jest.setTimeout(180_000);
 const file = Buffer.from(
   '<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-10.00\n<FITID>id-1\n<MEMO>Example\n</STMTTRN></BANKTRANLIST></OFX>',
 );
-const fingerprint = () =>
+const { privateKey, publicKey } = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+});
+const tokens = new StatementPreviewTokenService(
+  new JwtService({ privateKey, publicKey }),
+);
+const fingerprint = (statement = file) =>
   statementPreviewFingerprint({
     workspaceId: 'ws-commit',
     accountId: 'account-commit',
     balanceCents: 10_000n,
     timezone: 'America/Sao_Paulo',
-    file,
+    file: statement,
     candidates: [],
+  });
+const token = (statement = file) =>
+  tokens.issue({
+    actorId: 'user-commit',
+    workspaceId: 'ws-commit',
+    accountId: 'account-commit',
+    fingerprint: fingerprint(statement),
   });
 const request = () => ({
   workspaceId: 'ws-commit',
   accountId: 'account-commit',
   actorId: 'user-commit',
   file,
-  reviewFingerprint: fingerprint(),
+  reviewToken: token(),
   balanceMode: 'preserve_current' as const,
   decisions: [
     {
@@ -72,6 +88,7 @@ describe('atomic statement commit', () => {
       service,
       date,
       new DrizzleStatementCandidateRepository(service, date),
+      tokens,
     );
     recurringRepository = new RecurringTransactionRepositoryImplementation(
       service,
@@ -177,6 +194,15 @@ describe('atomic statement commit', () => {
     expect(state.batches).toBe(0);
   });
 
+  it('rejects confirmation without a valid signed preview', async () => {
+    await expect(
+      repository.execute({ ...request(), reviewToken: 'invalid' }),
+    ).rejects.toMatchObject({ name: 'StatementBatchStateError' });
+    const [state] =
+      await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
+    expect(state.batches).toBe(0);
+  });
+
   it('rejects a repeated decision for one row', async () => {
     const input = request();
     await expect(
@@ -216,16 +242,12 @@ describe('atomic statement commit', () => {
     const futureFile = Buffer.from(
       file.toString().replace('20261130', '20990101'),
     );
-    const reviewFingerprint = statementPreviewFingerprint({
-      workspaceId: 'ws-commit',
-      accountId: 'account-commit',
-      balanceCents: 10_000n,
-      timezone: 'America/Sao_Paulo',
-      file: futureFile,
-      candidates: [],
-    });
     await expect(
-      repository.execute({ ...request(), file: futureFile, reviewFingerprint }),
+      repository.execute({
+        ...request(),
+        file: futureFile,
+        reviewToken: token(futureFile),
+      }),
     ).rejects.toMatchObject({ name: 'StatementFutureDateError' });
     const [state] =
       await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
@@ -244,14 +266,7 @@ describe('atomic statement commit', () => {
     const input = {
       ...request(),
       file: largeFile,
-      reviewFingerprint: statementPreviewFingerprint({
-        workspaceId: 'ws-commit',
-        accountId: 'account-commit',
-        balanceCents: 10_000n,
-        timezone: 'America/Sao_Paulo',
-        file: largeFile,
-        candidates: [],
-      }),
+      reviewToken: token(largeFile),
       decisions: Array.from({ length: 501 }, (_, index) => ({
         nativeId: `row-${index}`,
         decision: 'import' as const,
@@ -284,14 +299,6 @@ describe('atomic statement commit', () => {
     const largeFile = Buffer.from(
       `<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST>${rows}</BANKTRANLIST></OFX>`,
     );
-    const reviewFingerprint = statementPreviewFingerprint({
-      workspaceId: 'ws-commit',
-      accountId: 'account-commit',
-      balanceCents: 10_000n,
-      timezone: 'America/Sao_Paulo',
-      file: largeFile,
-      candidates: [],
-    });
     const decisions = Array.from({ length: 10000 }, (_, index) => ({
       nativeId: `bulk-${index}`,
       decision: 'import' as const,
@@ -300,7 +307,7 @@ describe('atomic statement commit', () => {
     await repository.execute({
       ...request(),
       file: largeFile,
-      reviewFingerprint,
+      reviewToken: token(largeFile),
       decisions,
     });
     const [state] =
