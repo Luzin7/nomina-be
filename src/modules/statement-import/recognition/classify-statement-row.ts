@@ -7,45 +7,57 @@ interface StatementRow extends StatementAmountDate {
   nativeId: string | null;
 }
 
-interface ClassificationInput {
-  row: StatementRow;
+interface ClassificationContext {
   imported: StatementRow[];
   ledger: StatementAmountDate[];
   nativeIdsVerified?: boolean;
 }
 
+interface ClassificationInput extends ClassificationContext {
+  row: StatementRow;
+}
+
 type Classification = 'new' | 'already_imported' | 'ambiguous' | 'conflict';
 
-function sameAmountAndDate(
-  a: StatementAmountDate,
-  b: StatementAmountDate,
-): boolean {
-  return a.date === b.date && a.amountCents === b.amountCents;
+function amountDateKey(row: StatementAmountDate): string {
+  return `${row.date}|${row.amountCents}`;
+}
+
+export function createStatementClassifier({
+  imported,
+  ledger,
+  nativeIdsVerified = false,
+}: ClassificationContext): (row: StatementRow) => Classification {
+  const identities = new Map<string, Set<string>>();
+  const candidates = new Set<string>();
+
+  for (const entry of [...imported, ...ledger]) {
+    candidates.add(amountDateKey(entry));
+  }
+
+  for (const entry of imported) {
+    if (!entry.nativeId) continue;
+    const values = identities.get(entry.nativeId) ?? new Set<string>();
+    values.add(amountDateKey(entry));
+    identities.set(entry.nativeId, values);
+  }
+
+  return (row: StatementRow): Classification => {
+    const key = amountDateKey(row);
+    const identicalIds = row.nativeId
+      ? identities.get(row.nativeId)
+      : undefined;
+    if (identicalIds) {
+      if (identicalIds.size !== 1 || !identicalIds.has(key)) return 'conflict';
+      return nativeIdsVerified ? 'already_imported' : 'ambiguous';
+    }
+    return candidates.has(key) ? 'ambiguous' : 'new';
+  };
 }
 
 export function classifyStatementRow({
   row,
-  imported,
-  ledger,
-  nativeIdsVerified = false,
+  ...context
 }: ClassificationInput): Classification {
-  const identicalIds = row.nativeId
-    ? imported.filter((candidate) => candidate.nativeId === row.nativeId)
-    : [];
-
-  if (identicalIds.length > 0) {
-    if (identicalIds.some((candidate) => !sameAmountAndDate(row, candidate)))
-      return 'conflict';
-    return nativeIdsVerified ? 'already_imported' : 'ambiguous';
-  }
-
-  if (
-    [...imported, ...ledger].some((candidate) =>
-      sameAmountAndDate(row, candidate),
-    )
-  ) {
-    return 'ambiguous';
-  }
-
-  return 'new';
+  return createStatementClassifier(context)(row);
 }

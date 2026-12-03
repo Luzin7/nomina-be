@@ -89,6 +89,9 @@ function parseRows(text: string): StatementRow[] {
     }
     if (start < 0 || danglingEnd < start || rows.length >= MAX_ROWS)
       throw new InvalidStatementFileError();
+    const skipped = upper.slice(cursor, start);
+    if (skipped.includes('<STMTTRN') || skipped.includes('</STMTTRN'))
+      throw new InvalidStatementFileError();
     const nestedStart = upper.indexOf('<STMTTRN>', start + 9);
     if (danglingEnd < 0 || (nestedStart >= 0 && nestedStart < danglingEnd))
       throw new InvalidStatementFileError();
@@ -115,5 +118,11 @@ export function parseOfxStatement(bytes: Uint8Array): {
   if (!bank || field(account, 'ACCTTYPE') !== 'CHECKING')
     throw new InvalidStatementFileError();
   const list = section(ofx, 'BANKTRANLIST');
+  const upper = ofx.toUpperCase();
+  const start = upper.indexOf('<BANKTRANLIST>');
+  const end = upper.indexOf('</BANKTRANLIST>') + '</BANKTRANLIST>'.length;
+  const outside = upper.slice(0, start) + upper.slice(end);
+  if (/<\/?STMTTRN(?=[>\s/]|$)/.test(outside))
+    throw new InvalidStatementFileError();
   return { bank, rows: parseRows(list) };
 }

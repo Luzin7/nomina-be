@@ -59,6 +59,16 @@ describe('OFX statement', () => {
     expect(() =>
       parseOfxStatement(ofx('077', row('1') + '<STMTTRN')),
     ).toThrow();
+    expect(() =>
+      parseOfxStatement(ofx('077', '<STMTTRN bad' + row('1'))),
+    ).toThrow();
+  });
+
+  it('rejects transactions outside the bank transaction list', () => {
+    const valid = ofx('077', row('1'))
+      .toString()
+      .replace('</BANKTRANLIST>', '</BANKTRANLIST>' + row('2'));
+    expect(() => parseOfxStatement(Buffer.from(valid))).toThrow();
   });
 
   it('rejects duplicate transaction identifiers in the same file', () => {
