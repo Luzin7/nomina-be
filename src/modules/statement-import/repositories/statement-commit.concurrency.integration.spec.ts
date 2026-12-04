@@ -539,6 +539,35 @@ describe('atomic statement commit', () => {
         decisions: [{ ...input.decisions[0], transactionId: 'not-a-match' }],
       }),
     ).rejects.toThrow();
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, amount, date, type, status) VALUES ('wrong-amount', 'ws-commit', 'account-commit', 'category-commit', 'Other', 2300, '2026-11-30T03:00:00Z', 'EXPENSE', 'COMPLETED')`;
+    const allCandidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const tokenWithOther = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file,
+        candidates: allCandidates,
+      }),
+    });
+    await expect(
+      repository.execute({
+        ...input,
+        reviewToken: tokenWithOther,
+        decisions: [{ ...input.decisions[0], transactionId: 'wrong-amount' }],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementRowDecisionError' });
+    await client`DELETE FROM transactions WHERE id = 'wrong-amount'`;
     await client`UPDATE transactions SET status = 'PENDING' WHERE id = 'card-match'`;
     const pendingCandidates = await candidateRepository.findCandidates({
       workspaceId: 'ws-commit',
