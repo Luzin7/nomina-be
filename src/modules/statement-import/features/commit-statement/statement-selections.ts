@@ -5,6 +5,7 @@ export type StatementSelections = {
   groups: Array<{
     rows: number[];
     categoryId?: string;
+    categorySource?: 'user_selected' | 'merchant_history';
     confirmedOrdinary?: boolean;
     confirmedDistinct?: boolean;
   }>;
@@ -46,6 +47,9 @@ export function buildStatementDecisions(
       assign(number, {
         decision: 'import',
         ...(group.categoryId ? { categoryId: group.categoryId } : {}),
+        ...(group.categorySource
+          ? { categorySource: group.categorySource }
+          : {}),
         ...(group.confirmedOrdinary ? { confirmedOrdinary: true } : {}),
         ...(group.confirmedDistinct ? { confirmedDistinct: true } : {}),
       });

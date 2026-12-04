@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { type StatementCandidate } from '@modules/statement-import/repositories/statement-candidate.repository';
+import { type MerchantCategory } from '@modules/statement-import/repositories/statement-merchant.repository';
 
 type PreviewState = {
   workspaceId: string;
@@ -9,6 +10,7 @@ type PreviewState = {
   file: Uint8Array;
   candidates: readonly StatementCandidate[];
   historyVersion?: number;
+  suggestions?: readonly MerchantCategory[];
 };
 
 function compareCandidateIds(
@@ -48,5 +50,11 @@ export function statementPreviewFingerprint(state: PreviewState): string {
       ]),
     );
   }
+  const suggestions = (state.suggestions ?? [])
+    .map(({ merchantKey, type, categoryId }) =>
+      JSON.stringify([merchantKey, type, categoryId]),
+    )
+    .sort();
+  for (const suggestion of suggestions) hash.update(suggestion);
   return hash.digest('hex');
 }

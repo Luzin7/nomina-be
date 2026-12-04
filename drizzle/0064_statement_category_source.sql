@@ -1,0 +1,2 @@
+ALTER TABLE "statement_import_rows" ADD COLUMN "category_source" text;--> statement-breakpoint
+ALTER TABLE "statement_import_rows" ADD CONSTRAINT "chk_statement_import_category_source" CHECK ("statement_import_rows"."category_source" IS NULL OR "statement_import_rows"."category_source" IN ('user_selected', 'merchant_history', 'pending'));

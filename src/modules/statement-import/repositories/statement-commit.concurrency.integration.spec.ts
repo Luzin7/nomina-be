@@ -131,6 +131,7 @@ describe('atomic statement commit', () => {
       date,
       candidateRepository,
       tokens,
+      new DrizzleStatementMerchantRepository(service),
     );
     recurringRepository = new RecurringTransactionRepositoryImplementation(
       service,
@@ -179,6 +180,97 @@ describe('atomic statement commit', () => {
     const [transaction] =
       await client`SELECT merchant_key FROM transactions WHERE account_id = 'account-commit'`;
     expect(transaction.merchant_key).toBe('EXAMPLE');
+  });
+
+  it('records whether a category was selected or left unclassified', async () => {
+    await repository.execute(request());
+    const [row] =
+      await client`SELECT category_source FROM statement_import_rows`;
+    expect(row.category_source).toBe('user_selected');
+  });
+
+  it('records a history suggestion only when the signed preview and current history agree', async () => {
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, merchant_key, amount, date, type, status) VALUES ('history', 'ws-commit', 'account-commit', 'category-commit', 'Example', 'EXAMPLE', 1000, '2026-10-01', 'EXPENSE', 'COMPLETED')`;
+    const reviewFingerprint = statementPreviewFingerprint({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      balanceCents: 10000n,
+      timezone: 'America/Sao_Paulo',
+      file,
+      candidates: [],
+      suggestions: [
+        {
+          merchantKey: 'EXAMPLE',
+          type: TransactionType.EXPENSE,
+          categoryId: 'category-commit',
+        },
+      ],
+    });
+    const reviewToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: reviewFingerprint,
+    });
+    await repository.execute({
+      ...request(),
+      reviewToken,
+      decisions: [
+        { ...request().decisions[0], categorySource: 'merchant_history' },
+      ],
+    });
+    const [row] =
+      await client`SELECT category_source FROM statement_import_rows`;
+    expect(row.category_source).toBe('merchant_history');
+  });
+
+  it('rejects a claimed history source absent from the reviewed suggestions', async () => {
+    await expect(
+      repository.execute({
+        ...request(),
+        decisions: [
+          { ...request().decisions[0], categorySource: 'merchant_history' },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementRowDecisionError' });
+    const [state] =
+      await client`SELECT count(*)::int AS count FROM statement_import_rows`;
+    expect(state.count).toBe(0);
+  });
+
+  it('rejects a history suggestion changed since preview', async () => {
+    await client`INSERT INTO categories (id, workspace_id, name, type) VALUES ('other-category', 'ws-commit', 'Other', 'EXPENSE')`;
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, merchant_key, amount, date, type, status) VALUES ('history', 'ws-commit', 'account-commit', 'other-category', 'Example', 'EXAMPLE', 1000, '2026-10-01', 'EXPENSE', 'COMPLETED')`;
+    const reviewFingerprint = statementPreviewFingerprint({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      balanceCents: 10000n,
+      timezone: 'America/Sao_Paulo',
+      file,
+      candidates: [],
+      suggestions: [
+        {
+          merchantKey: 'EXAMPLE',
+          type: TransactionType.EXPENSE,
+          categoryId: 'category-commit',
+        },
+      ],
+    });
+    const reviewToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: reviewFingerprint,
+    });
+    await expect(
+      repository.execute({
+        ...request(),
+        reviewToken,
+        decisions: [
+          { ...request().decisions[0], categorySource: 'merchant_history' },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementPreviewChangedError' });
   });
 
   it('suggests the latest eligible category only within the requested workspace and type', async () => {
@@ -634,6 +726,13 @@ describe('atomic statement commit', () => {
         timezone: 'America/Sao_Paulo',
         file: nextFile,
         candidates,
+        suggestions: [
+          {
+            merchantKey: 'EXAMPLE',
+            type: TransactionType.EXPENSE,
+            categoryId: 'category-commit',
+          },
+        ],
       }),
     });
     await repository.execute({
@@ -805,6 +904,9 @@ describe('atomic statement commit', () => {
       type: 'EXPENSE',
       is_system_category: true,
     });
+    const [imported] =
+      await client`SELECT category_source FROM statement_import_rows`;
+    expect(imported.category_source).toBe('pending');
     const [balance] =
       await client`SELECT balance FROM accounts WHERE id = 'account-commit'`;
     expect(Number(balance.balance)).toBe(10000);

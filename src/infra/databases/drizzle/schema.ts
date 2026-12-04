@@ -515,6 +515,7 @@ export const statementImportRows = pgTable(
     date: date('date', { mode: 'string' }).notNull(),
     amountCents: bigint('amount_cents', { mode: 'number' }).notNull(),
     description: text('description').notNull(),
+    categorySource: text('category_source'),
     sourceKey: text('source_key'),
     transactionId: text('transaction_id').references(() => transactions.id, {
       onDelete: 'set null',
@@ -544,6 +545,10 @@ export const statementImportRows = pgTable(
         sql`${table.status} IN ('committed', 'skipped') AND ${table.sourceKey} IS NOT NULL`,
       ),
     check('chk_statement_import_row_number', sql`${table.rowNumber} > 0`),
+    check(
+      'chk_statement_import_category_source',
+      sql`${table.categorySource} IS NULL OR ${table.categorySource} IN ('user_selected', 'merchant_history', 'pending')`,
+    ),
     check(
       'chk_statement_import_row_status',
       sql`${table.status} IN ('pending', 'committed', 'skipped', 'released')`,

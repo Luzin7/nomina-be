@@ -39,12 +39,18 @@ import { and, count, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
 import { normaliseMerchant } from '@shared/utils/normalise-merchant';
 import { statementRowAlerts } from '@modules/statement-import/recognition/statement-row-alerts';
+import {
+  merchantLookupKey,
+  merchantLookupKeys,
+} from '@modules/statement-import/recognition/merchant-lookup';
+import { StatementMerchantRepository } from '@modules/statement-import/repositories/statement-merchant.repository';
 
 type ParsedRow = ReturnType<typeof parseOfxStatement>['rows'][number];
 type SelectedRow = {
   row: ParsedRow;
   rowNumber: number;
   categoryId: string;
+  categorySource: 'user_selected' | 'merchant_history' | 'pending';
   sourceKey: string;
   confirmedDistinct: boolean;
 };
@@ -124,7 +130,11 @@ function selectRows(
           : `v1|${group}|${occurrence}`,
       )
       .digest('hex');
-    if (decision.categoryId === '' || row.amountCents === 0)
+    if (
+      decision.categoryId === '' ||
+      row.amountCents === 0 ||
+      (decision.categorySource && !decision.categoryId)
+    )
       throw new StatementRowDecisionError();
     const unclassified =
       row.amountCents < 0
@@ -134,6 +144,9 @@ function selectRows(
       row,
       rowNumber: index + 1,
       categoryId: decision.categoryId ?? unclassified.id,
+      categorySource: decision.categoryId
+        ? (decision.categorySource ?? 'user_selected')
+        : 'pending',
       sourceKey,
       confirmedDistinct: decision.confirmedDistinct === true,
     });
@@ -149,6 +162,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     private readonly date: DateProvider,
     private readonly candidates: StatementCandidateRepository,
     private readonly tokens: StatementPreviewTokenService,
+    private readonly merchants: StatementMerchantRepository,
   ) {
     super();
   }
@@ -371,6 +385,13 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         ...range,
       }),
     );
+    const matched = groupStatementMatches(rows, candidates);
+    const suggestions = await this.drizzle.runWithin(tx, () =>
+      this.merchants.findLatest({
+        workspaceId: request.workspaceId,
+        keys: merchantLookupKeys(matched),
+      }),
+    );
     const current = statementPreviewFingerprint({
       workspaceId: request.workspaceId,
       accountId: request.accountId,
@@ -378,6 +399,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
       timezone: account.timezone,
       file: request.file,
       candidates,
+      suggestions,
       historyVersion: (
         await tx
           .select({ value: count() })
@@ -403,8 +425,24 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     const decisions = new Map(
       request.decisions.map((decision) => [decision.nativeId, decision]),
     );
-    for (const row of groupStatementMatches(rows, candidates)) {
-      assertReviewedDecision(row, decisions.get(row.nativeId));
+    const suggestionMap = new Map(
+      suggestions.map(({ merchantKey, type, categoryId }) => [
+        JSON.stringify([merchantKey, type]),
+        categoryId,
+      ]),
+    );
+    for (const row of matched) {
+      const decision = decisions.get(row.nativeId);
+      if (decision?.categorySource === 'merchant_history') {
+        const key = merchantLookupKey(row);
+        if (
+          !key ||
+          suggestionMap.get(JSON.stringify([key.merchantKey, key.type])) !==
+            decision.categoryId
+        )
+          throw new StatementRowDecisionError();
+      }
+      assertReviewedDecision(row, decision);
     }
   }
 
@@ -465,21 +503,25 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     if ([...selected, ...linked].some((entry) => entry.row.date > today))
       throw new StatementFutureDateError();
     const dates = new Map<string, Date>();
-    const values = selected.map(({ row, categoryId, rowNumber, sourceKey }) => {
-      const id = randomUUID();
-      const date =
-        dates.get(row.date) ?? this.date.startOfDay(row.date, account.timezone);
-      dates.set(row.date, date);
-      return {
-        id,
-        row,
-        categoryId,
-        rowNumber,
-        sourceKey,
-        date,
-        status: TransactionStatus.COMPLETED,
-      };
-    });
+    const values = selected.map(
+      ({ row, categoryId, categorySource, rowNumber, sourceKey }) => {
+        const id = randomUUID();
+        const date =
+          dates.get(row.date) ??
+          this.date.startOfDay(row.date, account.timezone);
+        dates.set(row.date, date);
+        return {
+          id,
+          row,
+          categoryId,
+          categorySource,
+          rowNumber,
+          sourceKey,
+          date,
+          status: TransactionStatus.COMPLETED,
+        };
+      },
+    );
     const net = values.reduce(
       (sum, entry) => sum + BigInt(entry.row.amountCents),
       0n,
@@ -539,6 +581,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
           date: entry.row.date,
           amountCents: entry.row.amountCents,
           description: entry.row.description,
+          categorySource: entry.categorySource,
           sourceKey: entry.sourceKey,
           transactionId: entry.id,
           status: 'committed',

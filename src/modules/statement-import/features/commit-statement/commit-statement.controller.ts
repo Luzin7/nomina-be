@@ -38,6 +38,9 @@ const requestSchema = z
           .object({
             rows: rowNumbers.min(1),
             categoryId: z.string().uuid().optional(),
+            categorySource: z
+              .enum(['user_selected', 'merchant_history'])
+              .optional(),
             confirmedOrdinary: z.boolean().optional(),
             confirmedDistinct: z.boolean().optional(),
           })

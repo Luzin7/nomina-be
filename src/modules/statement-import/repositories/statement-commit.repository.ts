@@ -3,6 +3,7 @@ export type StatementDecision = {
   decision: 'import' | 'skip' | 'link';
   transactionId?: string;
   categoryId?: string;
+  categorySource?: 'user_selected' | 'merchant_history';
   confirmedOrdinary?: boolean;
   confirmedDistinct?: boolean;
 };

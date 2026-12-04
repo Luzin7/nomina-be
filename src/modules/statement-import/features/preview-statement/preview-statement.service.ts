@@ -74,6 +74,11 @@ export class PreviewStatementService {
             ...range,
           })
         : [];
+      const rows = groupStatementMatches(statement.rows, matches);
+      const suggestions = await this.merchants.findLatest({
+        workspaceId,
+        keys: merchantLookupKeys(rows),
+      });
       const reviewFingerprint = statementPreviewFingerprint({
         workspaceId,
         accountId,
@@ -81,15 +86,11 @@ export class PreviewStatementService {
         timezone,
         file,
         candidates: matches,
+        suggestions,
         historyVersion: await this.revisions.countModified(
           accountId,
           createHash('sha256').update(file).digest('hex'),
         ),
-      });
-      const rows = groupStatementMatches(statement.rows, matches);
-      const suggestions = await this.merchants.findLatest({
-        workspaceId,
-        keys: merchantLookupKeys(rows),
       });
       const categories = new Map(
         suggestions.map(({ merchantKey, type, categoryId }) => [

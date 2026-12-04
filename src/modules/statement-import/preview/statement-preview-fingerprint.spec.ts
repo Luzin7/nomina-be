@@ -1,4 +1,5 @@
 import { statementPreviewFingerprint } from './statement-preview-fingerprint';
+import { TransactionType } from '@constants/enums';
 
 const candidate = {
   id: 'tx-1',
@@ -20,6 +21,31 @@ const input = () => ({
 });
 
 describe('statement preview fingerprint', () => {
+  it('binds suggested categories independently of lookup order', () => {
+    const a = {
+      merchantKey: 'A',
+      type: TransactionType.EXPENSE as const,
+      categoryId: 'one',
+    };
+    const b = {
+      merchantKey: 'B',
+      type: TransactionType.INCOME as const,
+      categoryId: 'two',
+    };
+    const first = statementPreviewFingerprint({
+      ...input(),
+      suggestions: [a, b],
+    });
+    expect(first).toBe(
+      statementPreviewFingerprint({ ...input(), suggestions: [b, a] }),
+    );
+    expect(first).not.toBe(
+      statementPreviewFingerprint({
+        ...input(),
+        suggestions: [a, { ...b, categoryId: 'other' }],
+      }),
+    );
+  });
   it('is independent of database result order', () => {
     const value = input();
     expect(statementPreviewFingerprint(value)).toBe(

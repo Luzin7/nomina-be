@@ -305,4 +305,40 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
       await client`SELECT count(*)::int AS total FROM transactions WHERE account_id = ${accountId} AND title IN ('Example', 'Other') AND amount = 1000`;
     expect(state.total).toBe(2);
   });
+
+  it('persists a verified history category from the preview over HTTP', async () => {
+    const categoryId = 'bb544ad9-2ff1-4c90-b321-100000000004';
+    await client`INSERT INTO categories (id, workspace_id, name, type) VALUES (${categoryId}, 'ws-http', 'Food', 'EXPENSE')`;
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, merchant_key, amount, date, type, status) VALUES ('history-http', 'ws-http', ${accountId}, ${categoryId}, 'Cozy Shop', 'COZY SHOP', 500, '2026-10-01', 'EXPENSE', 'COMPLETED')`;
+    const statement = Buffer.from(
+      file
+        .toString()
+        .replace('-10.00', '-34.56')
+        .replace('Example', 'Cozy Shop')
+        .replace('id-1', 'history-file'),
+    );
+    const preview = await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/preview`)
+      .attach('file', statement, 'statement.ofx')
+      .expect(200);
+    expect(preview.body.data.rows[0].suggestedCategoryId).toBe(categoryId);
+    await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/commit`)
+      .field(
+        'request',
+        JSON.stringify({
+          reviewToken: preview.body.data.reviewToken,
+          balanceMode: 'preserve_current',
+          groups: [
+            { rows: [1], categoryId, categorySource: 'merchant_history' },
+          ],
+          skippedRows: [],
+        }),
+      )
+      .attach('file', statement, 'statement.ofx')
+      .expect(200);
+    const [row] =
+      await client`SELECT category_source FROM statement_import_rows WHERE description = 'Cozy Shop'`;
+    expect(row.category_source).toBe('merchant_history');
+  });
 });
