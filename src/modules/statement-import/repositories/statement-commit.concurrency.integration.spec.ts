@@ -18,6 +18,8 @@ import { DrizzleStatementCacheInvalidationRepository } from '@infra/databases/dr
 import { StatementCacheInvalidationService } from '@modules/statement-import/cache/statement-cache-invalidation.service';
 import { CommitStatementService } from '@modules/statement-import/features/commit-statement/commit-statement.service';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
+import { BalanceEvolutionService } from '@modules/report/features/get-balance-evolution/get-balance-evolution.handler';
+import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import {
   PostgreSqlContainer,
   StartedPostgreSqlContainer,
@@ -79,6 +81,7 @@ describe('atomic statement commit', () => {
   let transactionRepository: TransactionRepositoryImplementation;
   let candidateRepository: DrizzleStatementCandidateRepository;
   let cacheRepository: DrizzleStatementCacheInvalidationRepository;
+  let evolution: BalanceEvolutionService;
 
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
@@ -92,6 +95,15 @@ describe('atomic statement commit', () => {
     await migrate(db, { migrationsFolder: resolve(process.cwd(), 'drizzle') });
     const service = new DrizzleService(db);
     const date = new DayJsDateProvider();
+    jest.spyOn(date, 'now').mockReturnValue(new Date('2026-12-03T12:00:00Z'));
+    evolution = new BalanceEvolutionService(
+      service,
+      { isEnabled: false, readCounter: async () => null } as CacheProvider,
+      {
+        execute: async () => 'America/Sao_Paulo',
+      } as GetWorkspaceTimezoneService,
+      date,
+    );
     candidateRepository = new DrizzleStatementCandidateRepository(
       service,
       date,
@@ -177,6 +189,21 @@ describe('atomic statement commit', () => {
       await client`SELECT (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance, (SELECT sum(delta) FROM balance_movements WHERE account_id = 'account-commit') AS movements`;
     expect(Number(state.balance)).toBe(9000);
     expect(Number(state.movements)).toBe(9000);
+  });
+
+  it('anchors the historical cash and net worth charts to the preserved current balance', async () => {
+    await repository.execute(request());
+    const result = await evolution.execute({
+      workspaceId: 'ws-commit',
+      period: '7d',
+    });
+    expect(result.isRight()).toBe(true);
+    if (result.isLeft()) throw result.value;
+    expect(
+      result.value.evolution.find((day) => day.date === '2026-11-30'),
+    ).toMatchObject({ expense: 10, balance: 100 });
+    expect(result.value.evolution.at(-1)?.balance).toBe(100);
+    expect(result.value.netWorth.at(-1)?.balance).toBe(100);
   });
 
   it('imports an expense without a chosen category as A classificar', async () => {
