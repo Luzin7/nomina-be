@@ -3,6 +3,8 @@ import { parseStatementAmount, parseStatementDate } from './statement-values';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_ROWS = 10_000;
+const MAX_DESCRIPTION_LENGTH = 1024;
+const MAX_IDENTIFIER_LENGTH = 256;
 const BANKS = new Map<string, 'inter' | 'nubank'>([
   ['077', 'inter'],
   ['0260', 'nubank'],
@@ -64,11 +66,17 @@ function unescapeText(value: string): string {
 
 function parseRow(text: string): StatementRow {
   const description = field(text, 'MEMO', false) || field(text, 'NAME', false);
-  if (!description) throw new InvalidStatementFileError();
+  const nativeId = field(text, 'FITID');
+  if (
+    !description ||
+    description.length > MAX_DESCRIPTION_LENGTH ||
+    nativeId.length > MAX_IDENTIFIER_LENGTH
+  )
+    throw new InvalidStatementFileError();
   return {
     date: parseStatementDate(field(text, 'DTPOSTED')),
     amountCents: parseStatementAmount(field(text, 'TRNAMT')),
-    nativeId: field(text, 'FITID'),
+    nativeId,
     description: unescapeText(description),
   };
 }

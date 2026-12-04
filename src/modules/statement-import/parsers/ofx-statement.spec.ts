@@ -8,6 +8,11 @@ const row = (id: string, extra = '') =>
   `<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-84.90\n<FITID>${id}\n<MEMO>Mercado &amp; cia\n${extra}</STMTTRN>`;
 
 describe('OFX statement', () => {
+  it('rejects oversized descriptions and identifiers without accepting partial data', () => {
+    expect(() => parseOfxStatement(ofx('077', row('x'.repeat(257))))).toThrow();
+    const longMemo = row('1').replace('Mercado &amp; cia', 'x'.repeat(1025));
+    expect(() => parseOfxStatement(ofx('077', longMemo))).toThrow();
+  });
   it.each([
     ['077', 'inter'],
     ['0260', 'nubank'],

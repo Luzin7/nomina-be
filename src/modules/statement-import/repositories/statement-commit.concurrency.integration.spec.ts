@@ -101,10 +101,13 @@ describe('atomic statement commit', () => {
     jest.spyOn(date, 'now').mockReturnValue(new Date('2026-12-03T12:00:00Z'));
     evolution = new BalanceEvolutionService(
       service,
-      { isEnabled: false, readCounter: async () => null } as CacheProvider,
+      {
+        isEnabled: false,
+        readCounter: async () => null,
+      } as unknown as CacheProvider,
       {
         execute: async () => 'America/Sao_Paulo',
-      } as GetWorkspaceTimezoneService,
+      } as unknown as GetWorkspaceTimezoneService,
       date,
     );
     candidateRepository = new DrizzleStatementCandidateRepository(
@@ -197,6 +200,7 @@ describe('atomic statement commit', () => {
   it('anchors the historical cash and net worth charts to the preserved current balance', async () => {
     await repository.execute(request());
     const result = await evolution.execute({
+      sub: 'user-commit',
       workspaceId: 'ws-commit',
       period: '7d',
     });
