@@ -1,5 +1,6 @@
 import { StatementCacheInvalidationService } from '@modules/statement-import/cache/statement-cache-invalidation.service';
 import { StatementCacheInvalidationError } from '@modules/statement-import/errors/statement-cache-invalidation.error';
+import { StatementCommitUnavailableError } from '@modules/statement-import/errors/statement-commit.error';
 import {
   StatementCommitRepository,
   type StatementCommitRequest,
@@ -29,7 +30,14 @@ export class CommitStatementService {
       committed = await this.repository.execute(request);
     } catch (error) {
       if (error instanceof DomainError) return left(error);
-      throw error;
+      const failure = new StatementCommitUnavailableError();
+      reportThrottled('statement-import:commit', failure, {
+        extra: {
+          errorClass:
+            error instanceof Error ? error.constructor.name : 'unknown',
+        },
+      });
+      return left(failure);
     }
     try {
       const cache = await this.invalidation.execute(request.workspaceId);

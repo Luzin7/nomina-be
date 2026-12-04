@@ -12,13 +12,18 @@ import { StatementPreviewTokenService } from './preview/statement-preview-token.
 import { StatementCommitRepository } from './repositories/statement-commit.repository';
 import { StatementCacheInvalidationRepository } from './repositories/statement-cache-invalidation.repository';
 import { CommitStatementService } from './features/commit-statement/commit-statement.service';
+import { CommitStatementController } from './features/commit-statement/commit-statement.controller';
 import { StatementCacheInvalidationService } from './cache/statement-cache-invalidation.service';
 import { StatementCacheRepairJob } from './cache/statement-cache-repair.job';
 import { StatementCacheRepairController } from './cache/statement-cache-repair.controller';
 
 @Module({
   imports: [DatabaseModule, WorkspaceModule, DateModule],
-  controllers: [PreviewStatementController, StatementCacheRepairController],
+  controllers: [
+    PreviewStatementController,
+    CommitStatementController,
+    StatementCacheRepairController,
+  ],
   providers: [
     PreviewStatementService,
     CommitStatementService,

@@ -89,10 +89,16 @@ describe('commit statement', () => {
     expect(invalidation.execute).not.toHaveBeenCalled();
   });
 
-  it('does not hide unexpected database failures', async () => {
-    repository.execute.mockRejectedValue(new Error('database unavailable'));
-    await expect(service.execute(input)).rejects.toThrow(
-      'database unavailable',
+  it('returns a safe failure without leaking statement data from database errors', async () => {
+    repository.execute.mockRejectedValue(new Error('private statement text'));
+    const result = await service.execute(input);
+    expect(result.isLeft()).toBe(true);
+    expect(result.value).toMatchObject({
+      name: 'StatementCommitUnavailableError',
+    });
+    expect((result.value as Error).message).not.toContain(
+      'private statement text',
     );
+    expect((result.value as Error).cause).toBeUndefined();
   });
 });

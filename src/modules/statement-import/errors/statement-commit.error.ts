@@ -1,6 +1,7 @@
 import {
   BusinessRuleDomainError,
   ConflictDomainError,
+  ServiceUnavailableDomainError,
 } from '@shared/core/errors/DomainError';
 
 export class StatementBatchStateError extends ConflictDomainError {
@@ -47,6 +48,14 @@ export class StatementPaymentReviewError extends BusinessRuleDomainError {
   constructor() {
     super(
       'Pode ser uma transferência ou pagamento de fatura. Confirme que é uma receita ou despesa comum antes de importar.',
+    );
+  }
+}
+
+export class StatementCommitUnavailableError extends ServiceUnavailableDomainError {
+  constructor() {
+    super(
+      'Não foi possível confirmar a importação. Tente novamente com o mesmo arquivo; os lançamentos não serão duplicados.',
     );
   }
 }
