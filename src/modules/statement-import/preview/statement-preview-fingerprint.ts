@@ -54,7 +54,7 @@ export function statementPreviewFingerprint(state: PreviewState): string {
     .map(({ merchantKey, type, categoryId }) =>
       JSON.stringify([merchantKey, type, categoryId]),
     )
-    .sort();
+    .sort((a, b) => (a < b ? -1 : Number(a > b)));
   for (const suggestion of suggestions) hash.update(suggestion);
   return hash.digest('hex');
 }
