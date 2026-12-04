@@ -19,6 +19,16 @@ describe('statement row alerts', () => {
     ).toEqual(['possible_own_transfer']);
   });
 
+  it.each([
+    ['Aplicação: "Investimento"', -100],
+    ['Resgate: "Investimento"', 100],
+    ['Crédito evento B3: "Empresa"', 100],
+  ])('flags %s for investment transfer review', (description, amountCents) => {
+    expect(statementRowAlerts({ description, amountCents })).toEqual([
+      'possible_investment_movement',
+    ]);
+  });
+
   it('does not classify refunds or similar unrelated terms as payments', () => {
     expect(
       statementRowAlerts({ description: 'Pagamento fatura', amountCents: 100 }),

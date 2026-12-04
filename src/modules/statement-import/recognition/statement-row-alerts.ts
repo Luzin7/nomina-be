@@ -1,7 +1,8 @@
 type Row = { description: string; amountCents: number };
 export type StatementRowAlert =
   | 'possible_card_payment'
-  | 'possible_own_transfer';
+  | 'possible_own_transfer'
+  | 'possible_investment_movement';
 
 export function statementRowAlerts(row: Row): StatementRowAlert[] {
   const description = row.description
@@ -16,5 +17,7 @@ export function statementRowAlerts(row: Row): StatementRowAlert[] {
     alerts.push('possible_card_payment');
   if (/\bTRANSFERENCIA\s+(?:ENTRE\s+CONTAS|PROPRIA)\b/.test(description))
     alerts.push('possible_own_transfer');
+  if (/\b(?:APLICACAO|RESGATE|CREDITO\s+EVENTO\s+B3)\s*:/.test(description))
+    alerts.push('possible_investment_movement');
   return alerts;
 }

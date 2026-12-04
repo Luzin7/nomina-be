@@ -1206,6 +1206,23 @@ describe('atomic statement commit', () => {
     expect(result.replayed).toBe(false);
   });
 
+  it('requires explicit review of a possible investment transfer', async () => {
+    const investmentFile = Buffer.from(
+      file.toString().replace('MEMO>Example', 'MEMO>Aplicação: investimento'),
+    );
+    const input = {
+      ...request(),
+      file: investmentFile,
+      reviewToken: token(investmentFile),
+    };
+    await expect(repository.execute(input)).rejects.toMatchObject({
+      name: 'StatementPaymentReviewError',
+    });
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance`;
+    expect(state).toMatchObject({ transactions: 0, balance: '10000' });
+  });
+
   it('rejects a posted bank transaction dated in the future', async () => {
     const futureFile = Buffer.from(
       file.toString().replace('20261130', '20990101'),
