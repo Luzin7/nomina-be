@@ -7,6 +7,23 @@ const rows = [
 ];
 
 describe('statement selections', () => {
+  it('maps a reviewed existing movement to a link without importing it', () => {
+    expect(
+      buildStatementDecisions(rows, {
+        groups: [{ rows: [1] }],
+        linkedRows: [{ row: 2, transactionId: 'existing-transaction' }],
+        skippedRows: [3],
+      }),
+    ).toEqual([
+      { nativeId: 'bank-1', decision: 'import' },
+      {
+        nativeId: 'bank-2',
+        decision: 'link',
+        transactionId: 'existing-transaction',
+      },
+      { nativeId: 'bank-3', decision: 'skip' },
+    ]);
+  });
   it('maps compact row numbers to explicit import and skip decisions', () => {
     expect(
       buildStatementDecisions(rows, {
@@ -39,6 +56,19 @@ describe('statement selections', () => {
         skippedRows: [],
       }),
     ).toEqual([{ nativeId: 'bank-1', decision: 'import' }]);
+  });
+
+  it('rejects linking two statement rows to the same transaction', () => {
+    expect(() =>
+      buildStatementDecisions(rows, {
+        groups: [],
+        skippedRows: [3],
+        linkedRows: [
+          { row: 1, transactionId: 'existing' },
+          { row: 2, transactionId: 'existing' },
+        ],
+      }),
+    ).toThrow();
   });
 
   it.each([

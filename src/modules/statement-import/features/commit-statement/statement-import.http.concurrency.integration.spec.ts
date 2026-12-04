@@ -171,4 +171,43 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
     expect(Number(state.balance)).toBe(10000);
     expect(state.pending).toBe(0);
   });
+
+  it('links an existing completed movement through the HTTP contract without changing balance', async () => {
+    const categoryId = 'bb544ad9-2ff1-4c90-b321-100000000002';
+    const transactionId = 'bb544ad9-2ff1-4c90-b321-100000000003';
+    await client`INSERT INTO categories (id, workspace_id, name, type) VALUES (${categoryId}, 'ws-http', 'Test', 'EXPENSE')`;
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, amount, date, type, status) VALUES (${transactionId}, 'ws-http', ${accountId}, ${categoryId}, 'Existing', 2100, '2026-11-30T03:00:00Z', 'EXPENSE', 'COMPLETED')`;
+    const secondFile = Buffer.from(
+      file.toString().replace('-10.00', '-21.00').replace('id-1', 'id-2'),
+    );
+    const preview = await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/preview`)
+      .attach('file', secondFile, 'statement.ofx')
+      .expect(200);
+    expect(preview.body.data.rows[0].match.candidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: transactionId, status: 'COMPLETED' }),
+      ]),
+    );
+    const response = await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/commit`)
+      .field(
+        'request',
+        JSON.stringify({
+          reviewToken: preview.body.data.reviewToken,
+          balanceMode: 'apply',
+          groups: [],
+          skippedRows: [],
+          linkedRows: [{ row: 1, transactionId }],
+        }),
+      )
+      .attach('file', secondFile, 'statement.ofx')
+      .expect(200);
+    expect(response.body.data.replayed).toBe(false);
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions WHERE id = ${transactionId}) AS existing, (SELECT balance FROM accounts WHERE id = ${accountId}) AS balance, (SELECT count(*)::int FROM statement_import_rows WHERE transaction_id = ${transactionId}) AS linked`;
+    expect(state.existing).toBe(1);
+    expect(state.linked).toBe(1);
+    expect(Number(state.balance)).toBe(10000);
+  });
 });

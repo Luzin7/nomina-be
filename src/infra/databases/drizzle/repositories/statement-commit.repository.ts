@@ -39,23 +39,41 @@ import { createHash, randomUUID } from 'node:crypto';
 
 type ParsedRow = ReturnType<typeof parseOfxStatement>['rows'][number];
 type SelectedRow = { row: ParsedRow; rowNumber: number; categoryId: string };
+type LinkedRow = { row: ParsedRow; rowNumber: number; transactionId: string };
 type LockedAccount = { balance: number; timezone: string };
 
 function selectRows(
   rows: ParsedRow[],
   decisions: StatementDecision[],
-): SelectedRow[] {
+): { selected: SelectedRow[]; linked: LinkedRow[] } {
   if (decisions.length !== rows.length) throw new StatementRowDecisionError();
   const byId = new Map(
     decisions.map((decision) => [decision.nativeId, decision]),
   );
   if (byId.size !== rows.length) throw new StatementRowDecisionError();
   const selected: SelectedRow[] = [];
+  const linked: LinkedRow[] = [];
+  const linkedIds = new Set<string>();
   rows.forEach((row, index) => {
     const decision = byId.get(row.nativeId);
-    if (!decision || !['import', 'skip'].includes(decision.decision))
+    if (!decision || !['import', 'skip', 'link'].includes(decision.decision))
       throw new StatementRowDecisionError();
     if (decision.decision === 'skip') return;
+    if (decision.decision === 'link') {
+      if (
+        !decision.transactionId ||
+        linkedIds.has(decision.transactionId) ||
+        row.amountCents === 0
+      )
+        throw new StatementRowDecisionError();
+      linkedIds.add(decision.transactionId);
+      linked.push({
+        row,
+        rowNumber: index + 1,
+        transactionId: decision.transactionId,
+      });
+      return;
+    }
     if (decision.categoryId === '' || row.amountCents === 0)
       throw new StatementRowDecisionError();
     const unclassified =
@@ -68,8 +86,8 @@ function selectRows(
       categoryId: decision.categoryId ?? unclassified.id,
     });
   });
-  if (!selected.length) throw new StatementRowDecisionError();
-  return selected;
+  if (!selected.length && !linked.length) throw new StatementRowDecisionError();
+  return { selected, linked };
 }
 
 @Injectable()
@@ -92,7 +110,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     )
       throw new StatementRowDecisionError();
     const statement = parseOfxStatement(request.file);
-    const selected = selectRows(statement.rows, request.decisions);
+    const { selected, linked } = selectRows(statement.rows, request.decisions);
     const fileHash = createHash('sha256').update(request.file).digest('hex');
     return this.drizzle.db.transaction(async (tx) => {
       await tx.execute(sql`set local lock_timeout = '3s'`);
@@ -111,7 +129,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         )
         .limit(1);
       if (existing[0]) return { batchId: existing[0].id, replayed: true };
-      await this.verifyPreview(tx, request, account, statement.rows);
+      await this.verifyPreview(tx, request, account, statement.rows, linked);
       await this.ensureUnclassifiedCategories(tx, selected);
       await this.validateCategories(tx, request.workspaceId, selected);
       return this.persist(
@@ -121,6 +139,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         statement.bank,
         fileHash,
         selected,
+        linked,
       );
     });
   }
@@ -227,7 +246,26 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     request: StatementCommitRequest,
     account: LockedAccount,
     rows: ParsedRow[],
+    linked: LinkedRow[],
   ): Promise<void> {
+    if (linked.length) {
+      const locked = await tx
+        .select({ id: schema.transactions.id })
+        .from(schema.transactions)
+        .where(
+          and(
+            eq(schema.transactions.workspaceId, request.workspaceId),
+            inArray(
+              schema.transactions.id,
+              linked.map((entry) => entry.transactionId),
+            ),
+          ),
+        )
+        .orderBy(schema.transactions.id)
+        .for('share');
+      if (locked.length !== linked.length)
+        throw new StatementRowDecisionError();
+    }
     const range = expandedStatementDateRange(rows);
     if (!range) throw new StatementRowDecisionError();
     const candidates = await this.drizzle.runWithin(tx, () =>
@@ -257,6 +295,17 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     );
     for (const row of groupStatementMatches(rows, candidates)) {
       const decision = decisions.get(row.nativeId);
+      if (decision?.decision === 'link') {
+        if (
+          !row.match.candidates.some(
+            (candidate) =>
+              candidate.id === decision.transactionId &&
+              candidate.status === TransactionStatus.COMPLETED,
+          )
+        )
+          throw new StatementRowDecisionError();
+        continue;
+      }
       if (decision?.decision !== 'import') continue;
       const hasPayment =
         row.alerts.length > 0 ||
@@ -272,6 +321,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     workspaceId: string,
     selected: SelectedRow[],
   ): Promise<void> {
+    if (!selected.length) return;
     const ids = [...new Set(selected.map((entry) => entry.categoryId))];
     const categories = await tx
       .select()
@@ -313,6 +363,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     bank: 'inter' | 'nubank',
     fileHash: string,
     selected: SelectedRow[],
+    linked: LinkedRow[],
   ): Promise<StatementCommitResult> {
     const batchId = randomUUID();
     const today = this.date.format(
@@ -320,7 +371,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
       'YYYY-MM-DD',
       account.timezone,
     );
-    if (selected.some((entry) => entry.row.date > today))
+    if ([...selected, ...linked].some((entry) => entry.row.date > today))
       throw new StatementFutureDateError();
     const dates = new Map<string, Date>();
     const values = selected.map(({ row, categoryId, rowNumber }) => {
@@ -384,6 +435,20 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
           description: entry.row.description,
           transactionId: entry.id,
           status: 'committed',
+        })),
+      );
+    }
+    for (let index = 0; index < linked.length; index += 500) {
+      await tx.insert(schema.statementImportRows).values(
+        linked.slice(index, index + 500).map((entry) => ({
+          batchId,
+          accountId: request.accountId,
+          rowNumber: entry.rowNumber,
+          date: entry.row.date,
+          amountCents: entry.row.amountCents,
+          description: entry.row.description,
+          transactionId: entry.transactionId,
+          status: 'skipped',
         })),
       );
     }

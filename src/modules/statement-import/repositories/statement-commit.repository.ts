@@ -1,6 +1,7 @@
 export type StatementDecision = {
   nativeId: string;
-  decision: 'import' | 'skip';
+  decision: 'import' | 'skip' | 'link';
+  transactionId?: string;
   categoryId?: string;
   confirmedOrdinary?: boolean;
 };

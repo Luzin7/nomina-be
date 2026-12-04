@@ -8,6 +8,7 @@ export type StatementSelections = {
     confirmedOrdinary?: boolean;
   }>;
   skippedRows: number[];
+  linkedRows?: Array<{ row: number; transactionId: string }>;
 };
 
 export function buildStatementDecisions(
@@ -49,6 +50,13 @@ export function buildStatementDecisions(
   }
   for (const number of selection.skippedRows)
     assign(number, { decision: 'skip' });
+  const linkedIds = new Set<string>();
+  for (const link of selection.linkedRows ?? []) {
+    if (!link.transactionId || linkedIds.has(link.transactionId))
+      throw new StatementRowDecisionError();
+    linkedIds.add(link.transactionId);
+    assign(link.row, { decision: 'link', transactionId: link.transactionId });
+  }
   if (decisions.filter(Boolean).length !== rows.length)
     throw new StatementRowDecisionError();
   return decisions as StatementDecision[];

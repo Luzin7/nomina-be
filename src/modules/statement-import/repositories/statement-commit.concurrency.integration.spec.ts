@@ -497,6 +497,81 @@ describe('atomic statement commit', () => {
     expect(result.replayed).toBe(false);
   });
 
+  it('links a confirmed existing payment without adding a transaction or changing balances', async () => {
+    await client`INSERT INTO accounts (id, workspace_id, name, type) VALUES ('card-commit', 'ws-commit', 'Card', 'CREDIT_CARD')`;
+    await client`INSERT INTO transactions (id, workspace_id, account_id, destination_account_id, category_id, title, amount, date, type, status) VALUES ('card-match', 'ws-commit', 'account-commit', 'card-commit', 'category-commit', 'Invoice', 1000, '2026-11-29T12:00:00Z', 'TRANSFER', 'COMPLETED')`;
+    const candidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const current = statementPreviewFingerprint({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      balanceCents: 10_000n,
+      timezone: 'America/Sao_Paulo',
+      file,
+      candidates,
+    });
+    const reviewToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: current,
+    });
+    const input = {
+      ...request(),
+      reviewToken,
+      balanceMode: 'apply' as const,
+      decisions: [
+        {
+          nativeId: 'id-1',
+          decision: 'link' as const,
+          transactionId: 'card-match',
+        },
+      ],
+    };
+    await expect(
+      repository.execute({
+        ...input,
+        decisions: [{ ...input.decisions[0], transactionId: 'not-a-match' }],
+      }),
+    ).rejects.toThrow();
+    await client`UPDATE transactions SET status = 'PENDING' WHERE id = 'card-match'`;
+    const pendingCandidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const pendingToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file,
+        candidates: pendingCandidates,
+      }),
+    });
+    await expect(
+      repository.execute({ ...input, reviewToken: pendingToken }),
+    ).rejects.toThrow();
+    await client`UPDATE transactions SET status = 'COMPLETED' WHERE id = 'card-match'`;
+    const result = await repository.execute(input);
+    expect(result.replayed).toBe(false);
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance, (SELECT transaction_id FROM statement_import_rows LIMIT 1) AS linked`;
+    expect(state).toMatchObject({ transactions: 1, linked: 'card-match' });
+    expect(Number(state.balance)).toBe(10000);
+  });
+
   it('requires explicit review of a possible invoice payment with no matching transaction', async () => {
     const invoiceFile = Buffer.from(
       file.toString().replace('MEMO>Example', 'MEMO>Pagamento Fatura'),

@@ -44,6 +44,17 @@ const requestSchema = z
       )
       .max(1_000),
     skippedRows: rowNumbers,
+    linkedRows: z
+      .array(
+        z
+          .object({
+            row: z.number().int().min(1).max(10_000),
+            transactionId: z.string().uuid(),
+          })
+          .strict(),
+      )
+      .max(10_000)
+      .optional(),
   })
   .strict();
 
