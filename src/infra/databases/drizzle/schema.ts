@@ -436,6 +436,10 @@ export const statementImportBatches = pgTable(
       withTimezone: true,
       mode: 'date',
     }).notNull(),
+    cacheInvalidatedAt: timestamp('cache_invalidated_at', {
+      withTimezone: true,
+      mode: 'date',
+    }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
       .defaultNow()
       .notNull(),
@@ -449,6 +453,11 @@ export const statementImportBatches = pgTable(
       table.accountId,
       table.createdAt.desc(),
     ),
+    index('idx_statement_import_pending_cache')
+      .on(table.createdAt)
+      .where(
+        sql`${table.status} = 'committed' AND ${table.cacheInvalidatedAt} IS NULL`,
+      ),
     check(
       'chk_statement_import_batch_bank',
       sql`${table.bank} IN ('inter', 'nubank')`,

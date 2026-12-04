@@ -68,4 +68,15 @@ describe('statement import database constraints', () => {
       await client`SELECT count(*)::int AS total FROM statement_import_rows WHERE account_id = 'acct-import' AND source_key = 'verified-source' AND status = 'committed'`;
     expect(count.total).toBe(1);
   });
+
+  it('keeps cache invalidation pending until explicitly acknowledged', async () => {
+    await client`INSERT INTO statement_import_batches (id, account_id, file_hash, bank, status, expires_at) VALUES ('batch-cache', 'acct-import', 'hash-cache', 'inter', 'committed', now())`;
+    const [pending] =
+      await client`SELECT cache_invalidated_at FROM statement_import_batches WHERE id = 'batch-cache'`;
+    expect(pending.cache_invalidated_at).toBeNull();
+    await client`UPDATE statement_import_batches SET cache_invalidated_at = now() WHERE id = 'batch-cache'`;
+    const [acknowledged] =
+      await client`SELECT cache_invalidated_at IS NOT NULL AS done FROM statement_import_batches WHERE id = 'batch-cache'`;
+    expect(acknowledged.done).toBe(true);
+  });
 });

@@ -1,0 +1,2 @@
+ALTER TABLE "statement_import_batches" ADD COLUMN "cache_invalidated_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "idx_statement_import_pending_cache" ON "statement_import_batches" USING btree ("created_at") WHERE "statement_import_batches"."status" = 'committed' AND "statement_import_batches"."cache_invalidated_at" IS NULL;
