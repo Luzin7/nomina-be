@@ -3,6 +3,7 @@ import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import * as schema from '@infra/databases/drizzle/schema';
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
+import { DrizzleStatementMerchantRepository } from '@infra/databases/drizzle/repositories/statement-merchant.repository';
 import { DrizzleStatementCommitRepository } from '@infra/databases/drizzle/repositories/statement-commit.repository';
 import { DrizzleStatementCacheInvalidationRepository } from '@infra/databases/drizzle/repositories/statement-cache-invalidation.repository';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
@@ -12,6 +13,7 @@ import { PreviewStatementController } from '@modules/statement-import/features/p
 import { PreviewStatementService } from '@modules/statement-import/features/preview-statement/preview-statement.service';
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
 import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
+import { StatementMerchantRepository } from '@modules/statement-import/repositories/statement-merchant.repository';
 import { StatementCommitRepository } from '@modules/statement-import/repositories/statement-commit.repository';
 import { StatementCacheInvalidationRepository } from '@modules/statement-import/repositories/statement-cache-invalidation.repository';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
@@ -118,6 +120,10 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
         {
           provide: StatementCandidateRepository,
           useClass: DrizzleStatementCandidateRepository,
+        },
+        {
+          provide: StatementMerchantRepository,
+          useClass: DrizzleStatementMerchantRepository,
         },
         {
           provide: StatementCommitRepository,
