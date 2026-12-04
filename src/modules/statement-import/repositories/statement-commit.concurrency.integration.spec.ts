@@ -20,6 +20,7 @@ import { CommitStatementService } from '@modules/statement-import/features/commi
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { BalanceEvolutionService } from '@modules/report/features/get-balance-evolution/get-balance-evolution.handler';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
+import { MonthProjectionRepositoryImplementation } from '@infra/databases/drizzle/repositories/month-projection.repository';
 import {
   PostgreSqlContainer,
   StartedPostgreSqlContainer,
@@ -82,6 +83,7 @@ describe('atomic statement commit', () => {
   let candidateRepository: DrizzleStatementCandidateRepository;
   let cacheRepository: DrizzleStatementCacheInvalidationRepository;
   let evolution: BalanceEvolutionService;
+  let projection: MonthProjectionRepositoryImplementation;
 
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
@@ -94,6 +96,7 @@ describe('atomic statement commit', () => {
     const db = drizzle(client, { schema });
     await migrate(db, { migrationsFolder: resolve(process.cwd(), 'drizzle') });
     const service = new DrizzleService(db);
+    projection = new MonthProjectionRepositoryImplementation(service);
     const date = new DayJsDateProvider();
     jest.spyOn(date, 'now').mockReturnValue(new Date('2026-12-03T12:00:00Z'));
     evolution = new BalanceEvolutionService(
@@ -221,6 +224,22 @@ describe('atomic statement commit', () => {
     const [balance] =
       await client`SELECT balance FROM accounts WHERE id = 'account-commit'`;
     expect(Number(balance.balance)).toBe(10000);
+    const ledger = await projection.findMonthLedger({
+      workspaceId: 'ws-commit',
+      timezone: 'America/Sao_Paulo',
+      range: {
+        start: new Date('2026-11-01T03:00:00Z'),
+        end: new Date('2026-12-01T02:59:59Z'),
+      },
+      currentMonthStart: new Date('2026-12-01T03:00:00Z'),
+    });
+    expect(ledger).toEqual([
+      expect.objectContaining({
+        key: '2026-11',
+        totalExpense: 1000,
+        completedCount: 1,
+      }),
+    ]);
     const report = await transactionRepository.getTopExpensesByCategory({
       workspaceId: 'ws-commit',
       startDate: new Date('2026-11-01T03:00:00Z'),
