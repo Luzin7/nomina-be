@@ -10,6 +10,34 @@ export class DrizzleStatementCacheInvalidationRepository extends StatementCacheI
     super();
   }
 
+  async findPendingWorkspaces(limit: number): Promise<string[]> {
+    const boundedLimit = Number.isInteger(limit)
+      ? Math.min(100, Math.max(1, limit))
+      : 1;
+    const rows = await this.drizzle.withStatementTimeout((db) =>
+      db
+        .select({ workspaceId: schema.accounts.workspaceId })
+        .from(schema.statementImportBatches)
+        .innerJoin(
+          schema.accounts,
+          eq(schema.accounts.id, schema.statementImportBatches.accountId),
+        )
+        .where(
+          and(
+            eq(schema.statementImportBatches.status, 'committed'),
+            isNull(schema.statementImportBatches.cacheInvalidatedAt),
+          ),
+        )
+        .groupBy(schema.accounts.workspaceId)
+        .orderBy(
+          sql`min(${schema.statementImportBatches.createdAt})`,
+          asc(schema.accounts.workspaceId),
+        )
+        .limit(boundedLimit),
+    );
+    return rows.map((row) => row.workspaceId);
+  }
+
   async findPending(workspaceId: string, limit: number): Promise<string[]> {
     const boundedLimit = Number.isInteger(limit)
       ? Math.min(100, Math.max(1, limit))

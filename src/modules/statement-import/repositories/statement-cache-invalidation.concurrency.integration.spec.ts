@@ -9,6 +9,10 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
+import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
+import { StatementCacheInvalidationService } from '@modules/statement-import/cache/statement-cache-invalidation.service';
+
+jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
 
 jest.setTimeout(180_000);
 
@@ -49,6 +53,25 @@ describe('statement cache invalidation outbox', () => {
     ]);
   });
 
+  it('finds workspaces with pending committed imports without including previews', async () => {
+    expect(await repository.findPendingWorkspaces(100)).toEqual(
+      expect.arrayContaining(['ws-cache-a', 'ws-cache-b']),
+    );
+    expect(await repository.findPendingWorkspaces(100)).toHaveLength(2);
+  });
+
+  it('does not hide other workspaces behind one large backlog', async () => {
+    await client`INSERT INTO statement_import_batches (id, account_id, file_hash, bank, status, expires_at, created_at) SELECT 'backlog-' || n, 'account-cache-a', 'backlog-hash-' || n, 'inter', 'committed', now(), now() - interval '1 hour' FROM generate_series(1, 101) AS n`;
+    try {
+      expect(await repository.findPendingWorkspaces(2)).toEqual([
+        'ws-cache-a',
+        'ws-cache-b',
+      ]);
+    } finally {
+      await client`DELETE FROM statement_import_batches WHERE id LIKE 'backlog-%'`;
+    }
+  });
+
   it('acknowledges only explicitly named batches in the same workspace', async () => {
     await repository.acknowledge('ws-cache-a', [
       'batch-cache-a',
@@ -62,5 +85,27 @@ describe('statement cache invalidation outbox', () => {
     const [preview] =
       await client`SELECT cache_invalidated_at IS NULL AS pending FROM statement_import_batches WHERE id = 'batch-preview'`;
     expect(preview.pending).toBe(true);
+  });
+
+  it('retains a committed batch after cache failure and acknowledges it on retry', async () => {
+    const counter = jest.fn().mockResolvedValueOnce(null).mockResolvedValue(1);
+    const cache = {
+      isEnabled: true,
+      incrementCounter: counter,
+    } as unknown as CacheProvider;
+    const invalidation = new StatementCacheInvalidationService(
+      repository,
+      cache,
+    );
+    expect(await invalidation.execute('ws-cache-b')).toEqual({
+      status: 'pending',
+    });
+    expect(await repository.findPending('ws-cache-b', 100)).toEqual([
+      'batch-cache-b',
+    ]);
+    expect(await invalidation.execute('ws-cache-b')).toEqual({
+      status: 'clean',
+    });
+    expect(await repository.findPending('ws-cache-b', 100)).toEqual([]);
   });
 });

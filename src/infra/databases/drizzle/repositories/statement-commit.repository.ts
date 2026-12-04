@@ -8,6 +8,12 @@ import {
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import * as schema from '@infra/databases/drizzle/schema';
 import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
+import {
+  StatementCommitRepository,
+  type StatementCommitRequest,
+  type StatementCommitResult,
+  type StatementDecision,
+} from '@modules/statement-import/repositories/statement-commit.repository';
 import { SYSTEM_CATEGORY_LIST } from '@modules/category/constants/system-categories';
 import {
   applyBalanceMovement,
@@ -26,30 +32,19 @@ import { expandedStatementDateRange } from '@modules/statement-import/preview/st
 import { groupStatementMatches } from '@modules/statement-import/preview/group-statement-matches';
 import { UNCLASSIFIED_CATEGORIES } from '@modules/statement-import/commit/unclassified-categories';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
+import { Injectable } from '@nestjs/common';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
 
-type Decision = {
-  nativeId: string;
-  decision: 'import' | 'skip';
-  categoryId?: string;
-  confirmedOrdinary?: boolean;
-};
-type CommitRequest = {
-  workspaceId: string;
-  accountId: string;
-  actorId: string;
-  file: Uint8Array;
-  reviewToken: string;
-  balanceMode: 'apply' | 'preserve_current';
-  decisions: Decision[];
-};
 type ParsedRow = ReturnType<typeof parseOfxStatement>['rows'][number];
 type SelectedRow = { row: ParsedRow; rowNumber: number; categoryId: string };
 type LockedAccount = { balance: number; timezone: string };
 
-function selectRows(rows: ParsedRow[], decisions: Decision[]): SelectedRow[] {
+function selectRows(
+  rows: ParsedRow[],
+  decisions: StatementDecision[],
+): SelectedRow[] {
   if (decisions.length !== rows.length) throw new StatementRowDecisionError();
   const byId = new Map(
     decisions.map((decision) => [decision.nativeId, decision]),
@@ -77,17 +72,20 @@ function selectRows(rows: ParsedRow[], decisions: Decision[]): SelectedRow[] {
   return selected;
 }
 
-export class DrizzleStatementCommitRepository {
+@Injectable()
+export class DrizzleStatementCommitRepository extends StatementCommitRepository {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly date: DateProvider,
     private readonly candidates: StatementCandidateRepository,
     private readonly tokens: StatementPreviewTokenService,
-  ) {}
+  ) {
+    super();
+  }
 
   async execute(
-    request: CommitRequest,
-  ): Promise<{ batchId: string; replayed: boolean }> {
+    request: StatementCommitRequest,
+  ): Promise<StatementCommitResult> {
     if (
       request.balanceMode !== 'apply' &&
       request.balanceMode !== 'preserve_current'
@@ -174,7 +172,7 @@ export class DrizzleStatementCommitRepository {
 
   private async assertMembership(
     tx: DrizzleTransaction,
-    request: CommitRequest,
+    request: StatementCommitRequest,
   ): Promise<void> {
     const [membership] = await tx
       .select({ role: schema.workspaceUsers.role })
@@ -197,7 +195,7 @@ export class DrizzleStatementCommitRepository {
 
   private async lockAccount(
     tx: DrizzleTransaction,
-    request: CommitRequest,
+    request: StatementCommitRequest,
   ): Promise<LockedAccount> {
     const [row] = await tx
       .select({
@@ -226,7 +224,7 @@ export class DrizzleStatementCommitRepository {
 
   private async verifyPreview(
     tx: DrizzleTransaction,
-    request: CommitRequest,
+    request: StatementCommitRequest,
     account: LockedAccount,
     rows: ParsedRow[],
   ): Promise<void> {
@@ -310,12 +308,12 @@ export class DrizzleStatementCommitRepository {
 
   private async persist(
     tx: DrizzleTransaction,
-    request: CommitRequest,
+    request: StatementCommitRequest,
     account: LockedAccount,
     bank: 'inter' | 'nubank',
     fileHash: string,
     selected: SelectedRow[],
-  ): Promise<{ batchId: string; replayed: boolean }> {
+  ): Promise<StatementCommitResult> {
     const batchId = randomUUID();
     const today = this.date.format(
       this.date.now(),

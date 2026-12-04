@@ -14,6 +14,10 @@ import { RecurringTransactionMapper } from '@infra/databases/drizzle/mappers/rec
 import { Transaction } from '@modules/transaction/entities/Transaction';
 import { TransactionStatus, TransactionType } from '@constants/enums';
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
+import { DrizzleStatementCacheInvalidationRepository } from '@infra/databases/drizzle/repositories/statement-cache-invalidation.repository';
+import { StatementCacheInvalidationService } from '@modules/statement-import/cache/statement-cache-invalidation.service';
+import { CommitStatementService } from '@modules/statement-import/features/commit-statement/commit-statement.service';
+import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import {
   PostgreSqlContainer,
   StartedPostgreSqlContainer,
@@ -24,6 +28,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 
 jest.setTimeout(180_000);
+jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
 
 const file = Buffer.from(
   '<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-10.00\n<FITID>id-1\n<MEMO>Example\n</STMTTRN></BANKTRANLIST></OFX>',
@@ -73,6 +78,7 @@ describe('atomic statement commit', () => {
   let recurringRepository: RecurringTransactionRepositoryImplementation;
   let transactionRepository: TransactionRepositoryImplementation;
   let candidateRepository: DrizzleStatementCandidateRepository;
+  let cacheRepository: DrizzleStatementCacheInvalidationRepository;
 
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine')
@@ -100,6 +106,7 @@ describe('atomic statement commit', () => {
       service,
     );
     transactionRepository = new TransactionRepositoryImplementation(service);
+    cacheRepository = new DrizzleStatementCacheInvalidationRepository(service);
   });
 
   beforeEach(async () => {
@@ -132,6 +139,36 @@ describe('atomic statement commit', () => {
     expect(Number(state.batches)).toBe(1);
     expect(Number(state.balance)).toBe(10000);
     expect(Number(state.movements)).toBe(10000);
+  });
+
+  it('repairs cache after a committed import without repeating the transaction', async () => {
+    const incrementCounter = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(1);
+    const cache = {
+      isEnabled: true,
+      incrementCounter,
+    } as unknown as CacheProvider;
+    const service = new CommitStatementService(
+      repository,
+      new StatementCacheInvalidationService(cacheRepository, cache),
+    );
+    const first = await service.execute(request());
+    expect(first.value).toMatchObject({
+      replayed: false,
+      cacheStatus: 'pending',
+    });
+    expect(await cacheRepository.findPending('ws-commit', 100)).toHaveLength(1);
+    const second = await service.execute(request());
+    expect(second.value).toMatchObject({
+      replayed: true,
+      cacheStatus: 'clean',
+    });
+    expect(await cacheRepository.findPending('ws-commit', 100)).toEqual([]);
+    const [state] =
+      await client`SELECT count(*)::int AS total FROM transactions WHERE account_id = 'account-commit'`;
+    expect(state.total).toBe(1);
   });
 
   it('applies the net effect when requested', async () => {

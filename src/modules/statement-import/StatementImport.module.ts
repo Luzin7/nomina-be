@@ -1,5 +1,7 @@
 import { DatabaseModule } from '@infra/databases/Database.module';
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
+import { DrizzleStatementCommitRepository } from '@infra/databases/drizzle/repositories/statement-commit.repository';
+import { DrizzleStatementCacheInvalidationRepository } from '@infra/databases/drizzle/repositories/statement-cache-invalidation.repository';
 import { WorkspaceModule } from '@modules/workspace/Workspace.module';
 import { Module } from '@nestjs/common';
 import { DateModule } from '@providers/date/Date.module';
@@ -7,16 +9,33 @@ import { PreviewStatementController } from './features/preview-statement/preview
 import { PreviewStatementService } from './features/preview-statement/preview-statement.service';
 import { StatementCandidateRepository } from './repositories/statement-candidate.repository';
 import { StatementPreviewTokenService } from './preview/statement-preview-token.service';
+import { StatementCommitRepository } from './repositories/statement-commit.repository';
+import { StatementCacheInvalidationRepository } from './repositories/statement-cache-invalidation.repository';
+import { CommitStatementService } from './features/commit-statement/commit-statement.service';
+import { StatementCacheInvalidationService } from './cache/statement-cache-invalidation.service';
+import { StatementCacheRepairJob } from './cache/statement-cache-repair.job';
+import { StatementCacheRepairController } from './cache/statement-cache-repair.controller';
 
 @Module({
   imports: [DatabaseModule, WorkspaceModule, DateModule],
-  controllers: [PreviewStatementController],
+  controllers: [PreviewStatementController, StatementCacheRepairController],
   providers: [
     PreviewStatementService,
+    CommitStatementService,
+    StatementCacheInvalidationService,
+    StatementCacheRepairJob,
     StatementPreviewTokenService,
     {
       provide: StatementCandidateRepository,
       useClass: DrizzleStatementCandidateRepository,
+    },
+    {
+      provide: StatementCommitRepository,
+      useClass: DrizzleStatementCommitRepository,
+    },
+    {
+      provide: StatementCacheInvalidationRepository,
+      useClass: DrizzleStatementCacheInvalidationRepository,
     },
   ],
 })

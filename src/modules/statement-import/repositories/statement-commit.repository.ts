@@ -1,0 +1,27 @@
+export type StatementDecision = {
+  nativeId: string;
+  decision: 'import' | 'skip';
+  categoryId?: string;
+  confirmedOrdinary?: boolean;
+};
+
+export type StatementCommitRequest = {
+  workspaceId: string;
+  accountId: string;
+  actorId: string;
+  file: Uint8Array;
+  reviewToken: string;
+  balanceMode: 'apply' | 'preserve_current';
+  decisions: StatementDecision[];
+};
+
+export type StatementCommitResult = {
+  batchId: string;
+  replayed: boolean;
+};
+
+export abstract class StatementCommitRepository {
+  abstract execute(
+    request: StatementCommitRequest,
+  ): Promise<StatementCommitResult>;
+}

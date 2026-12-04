@@ -1,4 +1,1 @@
-export const isAuthorizedCronCall = (
-  received?: string,
-  expected?: string,
-): boolean => Boolean(expected) && received === expected;
+export { isAuthorizedCronCall } from '@shared/auth/is-authorized-cron-call';
