@@ -272,6 +272,22 @@ describe('atomic statement commit', () => {
       category_type: 'INCOME',
     });
     expect(Number(row.amount)).toBe(2000);
+    const ledger = await projection.findMonthLedger({
+      workspaceId: 'ws-commit',
+      timezone: 'America/Sao_Paulo',
+      range: {
+        start: new Date('2026-11-01T03:00:00Z'),
+        end: new Date('2026-12-01T02:59:59Z'),
+      },
+      currentMonthStart: new Date('2026-12-01T03:00:00Z'),
+    });
+    expect(ledger).toEqual([
+      expect.objectContaining({
+        key: '2026-11',
+        totalIncome: 2000,
+        completedCount: 1,
+      }),
+    ]);
   });
 
   it('creates the unclassified category once across concurrent accounts', async () => {
