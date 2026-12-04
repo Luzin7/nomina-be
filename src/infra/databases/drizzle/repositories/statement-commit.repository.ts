@@ -128,7 +128,22 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
           ),
         )
         .limit(1);
-      if (existing[0]) return { batchId: existing[0].id, replayed: true };
+      if (existing[0]) {
+        // Only links are persisted as skipped rows; unselected rows are not stored.
+        const [counts] = await tx
+          .select({
+            importedCount: sql<number>`(count(*) filter (where ${schema.statementImportRows.status} = 'committed'))::int`,
+            linkedCount: sql<number>`(count(*) filter (where ${schema.statementImportRows.status} = 'skipped'))::int`,
+          })
+          .from(schema.statementImportRows)
+          .where(eq(schema.statementImportRows.batchId, existing[0].id));
+        return {
+          batchId: existing[0].id,
+          replayed: true,
+          importedCount: counts.importedCount,
+          linkedCount: counts.linkedCount,
+        };
+      }
       await this.verifyPreview(tx, request, account, statement.rows, linked);
       await this.ensureUnclassifiedCategories(tx, selected);
       await this.validateCategories(tx, request.workspaceId, selected);
@@ -460,6 +475,11 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         transactionId: null,
         actorId: request.actorId,
       });
-    return { batchId, replayed: false };
+    return {
+      batchId,
+      replayed: false,
+      importedCount: selected.length,
+      linkedCount: linked.length,
+    };
   }
 }

@@ -19,6 +19,8 @@ export type StatementCommitRequest = {
 export type StatementCommitResult = {
   batchId: string;
   replayed: boolean;
+  importedCount?: number;
+  linkedCount?: number;
 };
 
 export abstract class StatementCommitRepository {

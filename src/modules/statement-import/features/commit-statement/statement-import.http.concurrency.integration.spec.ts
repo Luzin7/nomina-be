@@ -164,6 +164,8 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
       batchId: first.body.data.batchId,
       replayed: true,
       cacheStatus: 'clean',
+      importedCount: 1,
+      linkedCount: 0,
     });
     const [state] =
       await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT balance FROM accounts WHERE id = ${accountId}) AS balance, (SELECT count(*)::int FROM statement_import_batches WHERE cache_invalidated_at IS NULL) AS pending`;
@@ -204,6 +206,25 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
       .attach('file', secondFile, 'statement.ofx')
       .expect(200);
     expect(response.body.data.replayed).toBe(false);
+    const retry = await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/commit`)
+      .field(
+        'request',
+        JSON.stringify({
+          reviewToken: preview.body.data.reviewToken,
+          balanceMode: 'apply',
+          groups: [],
+          skippedRows: [],
+          linkedRows: [{ row: 1, transactionId }],
+        }),
+      )
+      .attach('file', secondFile, 'statement.ofx')
+      .expect(200);
+    expect(retry.body.data).toMatchObject({
+      replayed: true,
+      importedCount: 0,
+      linkedCount: 1,
+    });
     const [state] =
       await client`SELECT (SELECT count(*)::int FROM transactions WHERE id = ${transactionId}) AS existing, (SELECT balance FROM accounts WHERE id = ${accountId}) AS balance, (SELECT count(*)::int FROM statement_import_rows WHERE transaction_id = ${transactionId}) AS linked`;
     expect(state.existing).toBe(1);
