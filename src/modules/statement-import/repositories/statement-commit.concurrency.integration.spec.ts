@@ -96,7 +96,7 @@ describe('atomic statement commit', () => {
   let projection: MonthProjectionRepositoryImplementation;
 
   beforeAll(async () => {
-    container = await new PostgreSqlContainer('postgres:16-alpine')
+    container = await new PostgreSqlContainer('postgres:17-alpine')
       .withStartupTimeout(120_000)
       .start();
     client = postgres(container.getConnectionUri(), {
@@ -171,6 +171,333 @@ describe('atomic statement commit', () => {
     const [outbox] =
       await client`SELECT count(*)::int AS total FROM statement_cache_invalidations WHERE workspace_id = 'ws-commit'`;
     expect(outbox.total).toBe(1);
+  });
+
+  it('rejects the same transaction from a different overlapping file', async () => {
+    await repository.execute(request());
+    const overlapping = Buffer.from(
+      file.toString().replace('Example', 'Example changed'),
+    );
+    const candidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const reviewToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file: overlapping,
+        candidates,
+      }),
+    });
+    await expect(
+      repository.execute({ ...request(), file: overlapping, reviewToken }),
+    ).rejects.toMatchObject({ name: 'StatementDuplicateRowError' });
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches) AS batches, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance`;
+    expect(state).toMatchObject({
+      transactions: 1,
+      batches: 1,
+      balance: '10000',
+    });
+  });
+
+  it('links an overlapping row to the transaction imported earlier', async () => {
+    await repository.execute(request());
+    const [transaction] =
+      await client`SELECT id FROM transactions WHERE account_id = 'account-commit'`;
+    const overlapping = Buffer.from(
+      file.toString().replace('Example', 'Example changed'),
+    );
+    const candidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const reviewToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file: overlapping,
+        candidates,
+      }),
+    });
+    const result = await repository.execute({
+      ...request(),
+      file: overlapping,
+      reviewToken,
+      decisions: [
+        { nativeId: 'id-1', decision: 'link', transactionId: transaction.id },
+      ],
+    });
+    expect(result).toMatchObject({ importedCount: 0, linkedCount: 1 });
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_rows WHERE transaction_id = ${transaction.id}) AS linked`;
+    expect(state).toEqual({ transactions: 1, linked: 2 });
+  });
+
+  it('keeps two transactions with the same date and amount in one file', async () => {
+    const secondRow =
+      '<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-10.00\n<FITID>id-2\n<MEMO>Other\n</STMTTRN>';
+    const statement = Buffer.from(
+      file.toString().replace('</BANKTRANLIST>', `${secondRow}</BANKTRANLIST>`),
+    );
+    const result = await repository.execute({
+      ...request(),
+      file: statement,
+      reviewToken: token(statement),
+      decisions: [
+        { nativeId: 'id-1', decision: 'import', categoryId: 'category-commit' },
+        { nativeId: 'id-2', decision: 'import', categoryId: 'category-commit' },
+      ],
+    });
+    const [state] =
+      await client`SELECT count(*)::int AS rows, count(DISTINCT source_key)::int AS keys FROM statement_import_rows WHERE batch_id = ${result.batchId}`;
+    expect(state).toEqual({ rows: 2, keys: 2 });
+  });
+
+  it('does not duplicate a transaction when overlapping files are confirmed concurrently', async () => {
+    const overlapping = Buffer.from(
+      file.toString().replace('Example', 'Example changed'),
+    );
+    const results = await Promise.allSettled([
+      repository.execute(request()),
+      repository.execute({
+        ...request(),
+        file: overlapping,
+        reviewToken: token(overlapping),
+      }),
+    ]);
+    expect(
+      results.filter((result) => result.status === 'fulfilled'),
+    ).toHaveLength(1);
+    expect(
+      results.filter((result) => result.status === 'rejected'),
+    ).toHaveLength(1);
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches) AS batches`;
+    expect(state).toEqual({ transactions: 1, batches: 1 });
+  });
+
+  it('rejects a repeated transaction when a shorter export changes its occurrence', async () => {
+    const secondRow =
+      '<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-10.00\n<FITID>id-2\n<MEMO>Other\n</STMTTRN>';
+    const statement = Buffer.from(
+      file.toString().replace('</BANKTRANLIST>', `${secondRow}</BANKTRANLIST>`),
+    );
+    await repository.execute({
+      ...request(),
+      file: statement,
+      reviewToken: token(statement),
+      decisions: [
+        { nativeId: 'id-1', decision: 'skip' },
+        { nativeId: 'id-2', decision: 'import', categoryId: 'category-commit' },
+      ],
+    });
+    const shortened = Buffer.from(
+      file.toString().replace('id-1', 'id-2').replace('Example', 'Other'),
+    );
+    const candidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const reviewToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file: shortened,
+        candidates,
+      }),
+    });
+    await expect(
+      repository.execute({
+        ...request(),
+        file: shortened,
+        reviewToken,
+        decisions: [
+          {
+            nativeId: 'id-2',
+            decision: 'import',
+            categoryId: 'category-commit',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementDuplicateRowError' });
+    const [state] =
+      await client`SELECT count(*)::int AS transactions FROM transactions`;
+    expect(state.transactions).toBe(1);
+  });
+
+  it('requires review for a different transaction with the same date and amount', async () => {
+    await repository.execute(request());
+    const other = Buffer.from(
+      file.toString().replace('id-1', 'id-2').replace('Example', 'Other'),
+    );
+    const candidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const reviewToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file: other,
+        candidates,
+      }),
+    });
+    await expect(
+      repository.execute({
+        ...request(),
+        file: other,
+        reviewToken,
+        decisions: [
+          {
+            nativeId: 'id-2',
+            decision: 'import',
+            categoryId: 'category-commit',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementDuplicateRowError' });
+    const result = await repository.execute({
+      ...request(),
+      file: other,
+      reviewToken,
+      decisions: [
+        {
+          nativeId: 'id-2',
+          decision: 'import',
+          categoryId: 'category-commit',
+          confirmedDistinct: true,
+        },
+      ],
+    });
+    expect(result.importedCount).toBe(1);
+    const [state] =
+      await client`SELECT count(*)::int AS transactions FROM transactions`;
+    expect(state.transactions).toBe(2);
+    const [first] =
+      await client`SELECT id FROM transactions WHERE title = 'Example'`;
+    const linkFile = Buffer.from(
+      other.toString().replace('id-2', 'id-3').replace('Other', 'Linked'),
+    );
+    const linkCandidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const linkToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file: linkFile,
+        candidates: linkCandidates,
+      }),
+    });
+    const linked = await repository.execute({
+      ...request(),
+      file: linkFile,
+      reviewToken: linkToken,
+      decisions: [
+        { nativeId: 'id-3', decision: 'link', transactionId: first.id },
+      ],
+    });
+    expect(linked.linkedCount).toBe(1);
+    const reexport = Buffer.from(
+      other.toString().replace('Other', 'Other updated'),
+    );
+    const currentCandidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const newToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file: reexport,
+        candidates: currentCandidates,
+      }),
+    });
+    await expect(
+      repository.execute({
+        ...request(),
+        file: reexport,
+        reviewToken: newToken,
+        decisions: [
+          {
+            nativeId: 'id-2',
+            decision: 'import',
+            categoryId: 'category-commit',
+            confirmedDistinct: true,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementDuplicateRowError' });
+  });
+
+  it('rejects a distinct confirmation without an ambiguous candidate', async () => {
+    await expect(
+      repository.execute({
+        ...request(),
+        decisions: [
+          {
+            nativeId: 'id-1',
+            decision: 'import',
+            categoryId: 'category-commit',
+            confirmedDistinct: true,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementRowDecisionError' });
+    const [state] =
+      await client`SELECT count(*)::int AS transactions FROM transactions`;
+    expect(state.transactions).toBe(0);
   });
 
   it('repairs cache after a committed import without repeating the transaction', async () => {
@@ -545,6 +872,71 @@ describe('atomic statement commit', () => {
     },
   );
 
+  it('releases the import identity when its transaction is deleted', async () => {
+    await repository.execute(request());
+    const [transaction] =
+      await client`SELECT id FROM transactions WHERE account_id = 'account-commit'`;
+    const deleted = await transactionRepository.deleteWithBalanceEffect(
+      transaction.id,
+      { actorId: 'user-commit' },
+    );
+    expect(deleted.isRight()).toBe(true);
+    const [row] = await client`SELECT status FROM statement_import_rows`;
+    expect(row.status).toBe('released');
+    const reviewToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 11_000n,
+        timezone: 'America/Sao_Paulo',
+        file,
+        candidates: [],
+        historyVersion: 1,
+      }),
+    });
+    const importedAgain = await repository.execute({
+      ...request(),
+      reviewToken,
+    });
+    expect(importedAgain.replayed).toBe(false);
+    const [state] =
+      await client`SELECT count(*)::int AS transactions FROM transactions`;
+    expect(state.transactions).toBe(1);
+  });
+
+  it('does not reimport after deletion when an old confirmation is retried', async () => {
+    const original = request();
+    await repository.execute(original);
+    const [transaction] =
+      await client`SELECT id FROM transactions WHERE account_id = 'account-commit'`;
+    await transactionRepository.deleteWithBalanceEffect(transaction.id, {
+      actorId: 'user-commit',
+    });
+    await client`UPDATE accounts SET balance = 10000 WHERE id = 'account-commit'`;
+    await expect(repository.execute(original)).rejects.toMatchObject({
+      name: 'StatementPreviewChangedError',
+    });
+    const [state] =
+      await client`SELECT count(*)::int AS transactions FROM transactions`;
+    expect(state.transactions).toBe(0);
+  });
+
+  it('records cache repair after a linked transaction is deleted', async () => {
+    const batch = await repository.execute(request());
+    const [transaction] =
+      await client`SELECT id FROM transactions WHERE account_id = 'account-commit'`;
+    await transactionRepository.deleteWithBalanceEffect(transaction.id, {
+      actorId: 'user-commit',
+    });
+    await cacheRepository.acknowledge('ws-commit', [batch.batchId]);
+    const [state] =
+      await client`SELECT cache_invalidated_at IS NOT NULL AS repaired FROM statement_import_batches WHERE id = ${batch.batchId}`;
+    expect(state.repaired).toBe(true);
+  });
+
   it('rolls back all writes for a category outside the workspace', async () => {
     await expect(
       repository.execute({
@@ -604,6 +996,21 @@ describe('atomic statement commit', () => {
     const [state] =
       await client`SELECT count(*)::int AS batches FROM statement_import_batches`;
     expect(state.batches).toBe(0);
+  });
+
+  it('rejects confirmation after the session switches to another workspace', async () => {
+    await client`INSERT INTO workspaces (id, name, time_zone) VALUES ('ws-other', 'Other', 'America/Sao_Paulo')`;
+    await client`INSERT INTO workspace_users (id, workspace_id, user_id, role) VALUES ('member-other', 'ws-other', 'user-commit', 'USER')`;
+    await expect(
+      repository.execute({ ...request(), workspaceId: 'ws-other' }),
+    ).rejects.toMatchObject({ name: 'UnauthorizedError' });
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches) AS batches, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance`;
+    expect(state).toMatchObject({
+      transactions: 0,
+      batches: 0,
+      balance: '10000',
+    });
   });
 
   it('rejects a repeated decision for one row', async () => {
@@ -861,10 +1268,12 @@ describe('atomic statement commit', () => {
   });
 
   it('commits the maximum supported statement in bounded batches', async () => {
+    await client`INSERT INTO statement_import_batches (id, account_id, file_hash, bank, status, expires_at) VALUES ('seed-batch', 'account-commit', 'seed', 'inter', 'committed', now())`;
+    await client`INSERT INTO statement_import_rows (id, batch_id, account_id, row_number, date, amount_cents, description, source_key, status) SELECT 'seed-' || n, 'seed-batch', 'account-commit', n, '2026-11-30', n, 'Synthetic', 'seed-' || n, 'committed' FROM generate_series(1, 50000) AS n`;
     const rows = Array.from(
       { length: 10000 },
       (_, index) =>
-        `<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-1.00\n<FITID>bulk-${index}\n<MEMO>Example\n</STMTTRN>`,
+        `<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-${index + 1}.00\n<FITID>bulk-${index}\n<MEMO>Example\n</STMTTRN>`,
     ).join('');
     const largeFile = Buffer.from(
       `<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST>${rows}</BANKTRANLIST></OFX>`,
@@ -883,7 +1292,7 @@ describe('atomic statement commit', () => {
     const [state] =
       await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_rows WHERE status = 'committed') AS rows, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance`;
     expect(state.transactions).toBe(10000);
-    expect(state.rows).toBe(10000);
+    expect(state.rows).toBe(60000);
     expect(Number(state.balance)).toBe(10000);
   });
 

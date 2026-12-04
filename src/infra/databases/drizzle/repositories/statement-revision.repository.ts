@@ -1,8 +1,11 @@
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
-import { statementImportRevisions } from '@infra/databases/drizzle/schema';
+import {
+  statementImportRevisions,
+  statementImportBatches,
+} from '@infra/databases/drizzle/schema';
 import { StatementRevisionRepository } from '@modules/statement-import/repositories/statement-revision.repository';
 import { Injectable } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 
 @Injectable()
 export class DrizzleStatementRevisionRepository extends StatementRevisionRepository {
@@ -19,5 +22,21 @@ export class DrizzleStatementRevisionRepository extends StatementRevisionReposit
         .limit(1),
     );
     return rows[0]?.revision ?? null;
+  }
+
+  async countModified(accountId: string, fileHash: string): Promise<number> {
+    const rows = await this.drizzle.withStatementTimeout((db) =>
+      db
+        .select({ value: count() })
+        .from(statementImportBatches)
+        .where(
+          and(
+            eq(statementImportBatches.accountId, accountId),
+            eq(statementImportBatches.fileHash, fileHash),
+            eq(statementImportBatches.status, 'modified'),
+          ),
+        ),
+    );
+    return rows[0].value;
   }
 }

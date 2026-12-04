@@ -6,6 +6,7 @@ export type StatementSelections = {
     rows: number[];
     categoryId?: string;
     confirmedOrdinary?: boolean;
+    confirmedDistinct?: boolean;
   }>;
   skippedRows: number[];
   linkedRows?: Array<{ row: number; transactionId: string }>;
@@ -46,6 +47,7 @@ export function buildStatementDecisions(
         decision: 'import',
         ...(group.categoryId ? { categoryId: group.categoryId } : {}),
         ...(group.confirmedOrdinary ? { confirmedOrdinary: true } : {}),
+        ...(group.confirmedDistinct ? { confirmedDistinct: true } : {}),
       });
   }
   for (const number of selection.skippedRows)

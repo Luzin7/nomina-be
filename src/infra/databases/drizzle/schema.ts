@@ -453,6 +453,7 @@ export const statementImportBatches = pgTable(
       table.accountId,
       table.createdAt.desc(),
     ),
+    index('idx_statement_import_modified_file').on(table.accountId, table.fileHash).where(sql`${table.status} = 'modified'`),
     index('idx_statement_import_pending_cache')
       .on(table.createdAt)
       .where(
@@ -464,7 +465,7 @@ export const statementImportBatches = pgTable(
     ),
     check(
       'chk_statement_import_batch_status',
-      sql`${table.status} IN ('preview', 'committed', 'cancelled', 'expired', 'rolled_back')`,
+      sql`${table.status} IN ('preview', 'committed', 'cancelled', 'expired', 'rolled_back', 'modified')`,
     ),
   ],
 );
@@ -526,10 +527,14 @@ export const statementImportRows = pgTable(
       table.batchId,
       table.rowNumber,
     ),
+    index('idx_statement_import_rows_transaction').on(table.transactionId),
+    index('idx_statement_import_rows_match')
+      .on(table.accountId, table.date, table.amountCents)
+      .where(sql`${table.status} IN ('committed', 'skipped')`),
     uniqueIndex('ux_statement_import_active_source')
       .on(table.accountId, table.sourceKey)
       .where(
-        sql`${table.status} = 'committed' AND ${table.sourceKey} IS NOT NULL`,
+        sql`${table.status} IN ('committed', 'skipped') AND ${table.sourceKey} IS NOT NULL`,
       ),
     check('chk_statement_import_row_number', sql`${table.rowNumber} > 0`),
     check(

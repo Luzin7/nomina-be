@@ -257,4 +257,46 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
     expect(state.linked).toBe(1);
     expect(Number(state.balance)).toBe(10000);
   });
+
+  it('imports a separately confirmed movement with the same date and amount', async () => {
+    const firstPreview = await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/preview`)
+      .attach('file', file, 'statement.ofx')
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/commit`)
+      .field(
+        'request',
+        JSON.stringify({
+          reviewToken: firstPreview.body.data.reviewToken,
+          balanceMode: 'preserve_current',
+          groups: [{ rows: [1] }],
+          skippedRows: [],
+        }),
+      )
+      .attach('file', file, 'statement.ofx')
+      .expect(200);
+    const other = Buffer.from(
+      file.toString().replace('id-1', 'id-2').replace('Example', 'Other'),
+    );
+    const preview = await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/preview`)
+      .attach('file', other, 'statement.ofx')
+      .expect(200);
+    expect(preview.body.data.rows[0].match.classification).toBe('ambiguous');
+    const payload = {
+      reviewToken: preview.body.data.reviewToken,
+      balanceMode: 'preserve_current',
+      groups: [{ rows: [1], confirmedDistinct: true }],
+      skippedRows: [],
+    };
+    await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/commit`)
+      .field('request', JSON.stringify(payload))
+      .attach('file', other, 'statement.ofx')
+      .expect(200);
+    const [state] =
+      await client`SELECT count(*)::int AS total FROM transactions WHERE account_id = ${accountId} AND title IN ('Example', 'Other') AND amount = 1000`;
+    expect(state.total).toBe(2);
+  });
 });

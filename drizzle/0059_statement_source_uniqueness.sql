@@ -1,0 +1,2 @@
+DROP INDEX "ux_statement_import_active_source";--> statement-breakpoint
+CREATE UNIQUE INDEX "ux_statement_import_active_source" ON "statement_import_rows" USING btree ("account_id","source_key") WHERE "statement_import_rows"."status" IN ('committed', 'skipped') AND "statement_import_rows"."source_key" IS NOT NULL;

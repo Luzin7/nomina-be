@@ -472,6 +472,26 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
           current.revertedBalanceEffects(),
         );
 
+        const releasedRows = await tx
+          .update(schema.statementImportRows)
+          .set({ status: 'released' })
+          .where(eq(schema.statementImportRows.transactionId, current.id))
+          .returning({ batchId: schema.statementImportRows.batchId });
+        if (releasedRows.length) {
+          await tx
+            .update(schema.statementImportBatches)
+            .set({ status: 'modified' })
+            .where(
+              and(
+                eq(schema.statementImportBatches.status, 'committed'),
+                inArray(
+                  schema.statementImportBatches.id,
+                  releasedRows.map((row) => row.batchId),
+                ),
+              ),
+            );
+        }
+
         const rows = await tx
           .delete(schema.transactions)
           .where(eq(schema.transactions.id, current.id))

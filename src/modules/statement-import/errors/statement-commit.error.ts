@@ -28,6 +28,14 @@ export class StatementPreviewChangedError extends ConflictDomainError {
   }
 }
 
+export class StatementDuplicateRowError extends ConflictDomainError {
+  constructor() {
+    super(
+      'Há lançamentos com mesma data e valor já processados. Confira a prévia antes de ignorar qualquer linha.',
+    );
+  }
+}
+
 export class StatementHistoricalBalanceUnsupportedError extends BusinessRuleDomainError {
   constructor() {
     super(

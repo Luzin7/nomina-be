@@ -7,6 +7,7 @@ import { PreviewStatementService } from './preview-statement.service';
 import { StatementCandidateRepository } from '@modules/statement-import/repositories/statement-candidate.repository';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
+import { StatementRevisionRepository } from '@modules/statement-import/repositories/statement-revision.repository';
 
 const file = Buffer.from(
   'OFXHEADER:100\n<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-84.90\n<FITID>id-1\n<MEMO>Mercado\n</STMTTRN></BANKTRANLIST></OFX>',
@@ -30,6 +31,9 @@ describe('preview statement', () => {
     candidates,
     timezone,
     tokens,
+    {
+      countModified: jest.fn().mockResolvedValue(0),
+    } as unknown as StatementRevisionRepository,
   );
   const request = {
     actorId: 'user-1',

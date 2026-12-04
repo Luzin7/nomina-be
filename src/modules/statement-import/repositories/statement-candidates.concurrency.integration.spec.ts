@@ -14,6 +14,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
+import { DrizzleStatementRevisionRepository } from '@infra/databases/drizzle/repositories/statement-revision.repository';
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
 import { TransactionStatus } from '@constants/enums';
@@ -120,6 +121,9 @@ describe('statement matching candidates', () => {
       repository,
       timezone,
       tokens,
+      new DrizzleStatementRevisionRepository(
+        new DrizzleService(drizzle(client, { schema })),
+      ),
     );
     const file = Buffer.from(
       '<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-5.00\n<FITID>id-1\n<MEMO>Expense\n</STMTTRN></BANKTRANLIST></OFX>',

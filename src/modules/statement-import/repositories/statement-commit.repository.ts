@@ -4,6 +4,7 @@ export type StatementDecision = {
   transactionId?: string;
   categoryId?: string;
   confirmedOrdinary?: boolean;
+  confirmedDistinct?: boolean;
 };
 
 export type StatementCommitRequest = {

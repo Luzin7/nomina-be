@@ -8,6 +8,7 @@ type PreviewState = {
   timezone: string;
   file: Uint8Array;
   candidates: readonly StatementCandidate[];
+  historyVersion?: number;
 };
 
 function compareCandidateIds(
@@ -30,6 +31,7 @@ export function statementPreviewFingerprint(state: PreviewState): string {
       state.balanceCents.toString(),
       state.timezone,
       fileHash,
+      state.historyVersion ?? 0,
     ]),
   );
   const candidates = [...state.candidates].sort(compareCandidateIds);

@@ -6,6 +6,7 @@ describe('GetStatementRevisionController', () => {
   it('returns only the authenticated workspace revision', async () => {
     const repository: StatementRevisionRepository = {
       find: jest.fn().mockResolvedValue('revision-a'),
+      countModified: jest.fn(),
     };
     const controller = new GetStatementRevisionController(repository);
     const user = { workspaceId: 'workspace-a' } as TokenPayloadSchema;

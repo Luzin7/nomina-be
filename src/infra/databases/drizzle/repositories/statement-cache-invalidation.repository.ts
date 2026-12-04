@@ -68,7 +68,10 @@ export class DrizzleStatementCacheInvalidationRepository extends StatementCacheI
               schema.statementImportBatches.id,
               acknowledged.map((row) => row.id),
             ),
-            eq(schema.statementImportBatches.status, 'committed'),
+            inArray(schema.statementImportBatches.status, [
+              'committed',
+              'modified',
+            ]),
             isNull(schema.statementImportBatches.cacheInvalidatedAt),
           ),
         );

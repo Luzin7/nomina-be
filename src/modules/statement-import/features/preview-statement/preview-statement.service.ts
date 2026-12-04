@@ -12,6 +12,8 @@ import { Injectable } from '@nestjs/common';
 import { BusinessRuleDomainError } from '@shared/core/errors/DomainError';
 import { Either, left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
+import { StatementRevisionRepository } from '@modules/statement-import/repositories/statement-revision.repository';
+import { createHash } from 'node:crypto';
 
 type PreviewRequest = {
   actorId: string;
@@ -34,6 +36,7 @@ export class PreviewStatementService {
     private readonly candidates: StatementCandidateRepository,
     private readonly timezone: GetWorkspaceTimezoneService,
     private readonly tokens: StatementPreviewTokenService,
+    private readonly revisions: StatementRevisionRepository,
   ) {}
 
   async execute({
@@ -67,6 +70,10 @@ export class PreviewStatementService {
         timezone,
         file,
         candidates: matches,
+        historyVersion: await this.revisions.countModified(
+          accountId,
+          createHash('sha256').update(file).digest('hex'),
+        ),
       });
       return right({
         ...statement,

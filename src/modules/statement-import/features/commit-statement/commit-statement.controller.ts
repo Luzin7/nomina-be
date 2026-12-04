@@ -39,6 +39,7 @@ const requestSchema = z
             rows: rowNumbers.min(1),
             categoryId: z.string().uuid().optional(),
             confirmedOrdinary: z.boolean().optional(),
+            confirmedDistinct: z.boolean().optional(),
           })
           .strict(),
       )

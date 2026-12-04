@@ -1,0 +1,3 @@
+ALTER TABLE "statement_import_batches" DROP CONSTRAINT "chk_statement_import_batch_status";--> statement-breakpoint
+CREATE INDEX "idx_statement_import_rows_transaction" ON "statement_import_rows" USING btree ("transaction_id");--> statement-breakpoint
+ALTER TABLE "statement_import_batches" ADD CONSTRAINT "chk_statement_import_batch_status" CHECK ("statement_import_batches"."status" IN ('preview', 'committed', 'cancelled', 'expired', 'rolled_back', 'modified'));

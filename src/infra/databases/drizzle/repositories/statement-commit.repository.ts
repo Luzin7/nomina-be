@@ -24,6 +24,7 @@ import {
   StatementRowDecisionError,
   StatementFutureDateError,
   StatementPaymentReviewError,
+  StatementDuplicateRowError,
 } from '@modules/statement-import/errors/statement-commit.error';
 import { parseOfxStatement } from '@modules/statement-import/parsers/ofx-statement';
 import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
@@ -34,12 +35,22 @@ import { UNCLASSIFIED_CATEGORIES } from '@modules/statement-import/commit/unclas
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { Injectable } from '@nestjs/common';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
 
 type ParsedRow = ReturnType<typeof parseOfxStatement>['rows'][number];
-type SelectedRow = { row: ParsedRow; rowNumber: number; categoryId: string };
-type LinkedRow = { row: ParsedRow; rowNumber: number; transactionId: string };
+type SelectedRow = {
+  row: ParsedRow;
+  rowNumber: number;
+  categoryId: string;
+  sourceKey: string;
+  confirmedDistinct: boolean;
+};
+type LinkedRow = {
+  row: ParsedRow;
+  rowNumber: number;
+  transactionId: string;
+};
 type LockedAccount = { balance: number; timezone: string };
 
 function assertReviewedDecision(
@@ -58,6 +69,8 @@ function assertReviewedDecision(
     return;
   }
   if (decision?.decision !== 'import') return;
+  if (decision.confirmedDistinct && row.match.classification !== 'ambiguous')
+    throw new StatementRowDecisionError();
   const hasPayment =
     row.alerts.length > 0 ||
     row.match.suspectedKinds.includes('card_payment') ||
@@ -78,7 +91,11 @@ function selectRows(
   const selected: SelectedRow[] = [];
   const linked: LinkedRow[] = [];
   const linkedIds = new Set<string>();
+  const occurrences = new Map<string, number>();
   rows.forEach((row, index) => {
+    const group = `${row.date}|${row.amountCents}`;
+    const occurrence = (occurrences.get(group) ?? 0) + 1;
+    occurrences.set(group, occurrence);
     const decision = byId.get(row.nativeId);
     if (!decision || !['import', 'skip', 'link'].includes(decision.decision))
       throw new StatementRowDecisionError();
@@ -98,6 +115,13 @@ function selectRows(
       });
       return;
     }
+    const sourceKey = createHash('sha256')
+      .update(
+        decision.confirmedDistinct
+          ? `v1-distinct|${group}|${row.nativeId}`
+          : `v1|${group}|${occurrence}`,
+      )
+      .digest('hex');
     if (decision.categoryId === '' || row.amountCents === 0)
       throw new StatementRowDecisionError();
     const unclassified =
@@ -108,6 +132,8 @@ function selectRows(
       row,
       rowNumber: index + 1,
       categoryId: decision.categoryId ?? unclassified.id,
+      sourceKey,
+      confirmedDistinct: decision.confirmedDistinct === true,
     });
   });
   if (!selected.length && !linked.length) throw new StatementRowDecisionError();
@@ -169,6 +195,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         };
       }
       await this.verifyPreview(tx, request, account, statement.rows, linked);
+      await this.assertNoOverlappingAmounts(tx, request.accountId, selected);
       await this.ensureUnclassifiedCategories(tx, selected);
       await this.validateCategories(tx, request.workspaceId, selected);
       return this.persist(
@@ -181,6 +208,34 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         linked,
       );
     });
+  }
+
+  private async assertNoOverlappingAmounts(
+    tx: DrizzleTransaction,
+    accountId: string,
+    rows: SelectedRow[],
+  ): Promise<void> {
+    if (!rows.length) return;
+    const groups = new Map<string, [string, number, string, boolean]>();
+    for (const entry of rows) {
+      const { row, sourceKey } = entry;
+      const confirmed = entry.confirmedDistinct;
+      groups.set(
+        `${row.date}|${row.amountCents}|${confirmed ? sourceKey : 'unconfirmed'}`,
+        [row.date, row.amountCents, sourceKey, confirmed],
+      );
+    }
+    const existing = await tx.execute(sql`
+      SELECT 1 FROM ${schema.statementImportRows} AS saved
+      INNER JOIN jsonb_array_elements(${JSON.stringify([...groups.values()])}::jsonb) AS incoming(value)
+        ON saved.date = (incoming.value->>0)::date
+        AND saved.amount_cents = (incoming.value->>1)::bigint
+        AND ((incoming.value->>3)::boolean = false OR saved.source_key = incoming.value->>2)
+      WHERE saved.account_id = ${accountId}
+        AND saved.status IN ('committed', 'skipped')
+      LIMIT 1
+    `);
+    if (existing.length) throw new StatementDuplicateRowError();
   }
 
   private async ensureUnclassifiedCategories(
@@ -321,6 +376,21 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
       timezone: account.timezone,
       file: request.file,
       candidates,
+      historyVersion: (
+        await tx
+          .select({ value: count() })
+          .from(schema.statementImportBatches)
+          .where(
+            and(
+              eq(schema.statementImportBatches.accountId, request.accountId),
+              eq(
+                schema.statementImportBatches.fileHash,
+                createHash('sha256').update(request.file).digest('hex'),
+              ),
+              eq(schema.statementImportBatches.status, 'modified'),
+            ),
+          )
+      )[0].value,
     });
     const reviewedFingerprint = this.tokens.verify(
       request.reviewToken,
@@ -393,7 +463,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     if ([...selected, ...linked].some((entry) => entry.row.date > today))
       throw new StatementFutureDateError();
     const dates = new Map<string, Date>();
-    const values = selected.map(({ row, categoryId, rowNumber }) => {
+    const values = selected.map(({ row, categoryId, rowNumber, sourceKey }) => {
       const id = randomUUID();
       const date =
         dates.get(row.date) ?? this.date.startOfDay(row.date, account.timezone);
@@ -403,6 +473,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         row,
         categoryId,
         rowNumber,
+        sourceKey,
         date,
         status: TransactionStatus.COMPLETED,
       };
@@ -463,6 +534,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
           date: entry.row.date,
           amountCents: entry.row.amountCents,
           description: entry.row.description,
+          sourceKey: entry.sourceKey,
           transactionId: entry.id,
           status: 'committed',
         })),
@@ -477,6 +549,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
           date: entry.row.date,
           amountCents: entry.row.amountCents,
           description: entry.row.description,
+          sourceKey: null,
           transactionId: entry.transactionId,
           status: 'skipped',
         })),
