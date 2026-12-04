@@ -34,8 +34,8 @@ function section(text: string, tag: string): string {
   if (
     start < 0 ||
     end < 0 ||
-    upper.indexOf(open, start + open.length) !== -1 ||
-    upper.indexOf(close, end + close.length) !== -1
+    upper.includes(open, start + open.length) ||
+    upper.includes(close, end + close.length)
   ) {
     throw new InvalidStatementFileError();
   }
@@ -43,7 +43,7 @@ function section(text: string, tag: string): string {
 }
 
 function field(text: string, tag: string, required = true): string {
-  const regex = new RegExp(`<${tag}>([^<\\r\\n]*)`, 'gi');
+  const regex = new RegExp(String.raw`<${tag}>([^<\r\n]*)`, 'gi');
   const values = [...text.matchAll(regex)].map((match) => match[1].trim());
   if (values.length > 1 || (required && (values.length !== 1 || !values[0]))) {
     throw new InvalidStatementFileError();
@@ -81,6 +81,11 @@ function parseRow(text: string): StatementRow {
   };
 }
 
+function assertNoIncompleteTransactionTags(text: string): void {
+  if (text.includes('<STMTTRN') || text.includes('</STMTTRN'))
+    throw new InvalidStatementFileError();
+}
+
 function parseRows(text: string): StatementRow[] {
   const upper = text.toUpperCase();
   const rows: StatementRow[] = [];
@@ -90,16 +95,12 @@ function parseRows(text: string): StatementRow[] {
     const start = upper.indexOf('<STMTTRN>', cursor);
     const danglingEnd = upper.indexOf('</STMTTRN>', cursor);
     if (start < 0 && danglingEnd < 0) {
-      const remaining = upper.slice(cursor);
-      if (remaining.includes('<STMTTRN') || remaining.includes('</STMTTRN'))
-        throw new InvalidStatementFileError();
+      assertNoIncompleteTransactionTags(upper.slice(cursor));
       break;
     }
     if (start < 0 || danglingEnd < start || rows.length >= MAX_ROWS)
       throw new InvalidStatementFileError();
-    const skipped = upper.slice(cursor, start);
-    if (skipped.includes('<STMTTRN') || skipped.includes('</STMTTRN'))
-      throw new InvalidStatementFileError();
+    assertNoIncompleteTransactionTags(upper.slice(cursor, start));
     const nestedStart = upper.indexOf('<STMTTRN>', start + 9);
     if (danglingEnd < 0 || (nestedStart >= 0 && nestedStart < danglingEnd))
       throw new InvalidStatementFileError();

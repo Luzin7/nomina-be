@@ -10,6 +10,15 @@ type PreviewState = {
   candidates: readonly StatementCandidate[];
 };
 
+function compareCandidateIds(
+  a: StatementCandidate,
+  b: StatementCandidate,
+): number {
+  if (a.id < b.id) return -1;
+  if (a.id > b.id) return 1;
+  return 0;
+}
+
 export function statementPreviewFingerprint(state: PreviewState): string {
   const hash = createHash('sha256');
   const fileHash = createHash('sha256').update(state.file).digest('hex');
@@ -23,9 +32,7 @@ export function statementPreviewFingerprint(state: PreviewState): string {
       fileHash,
     ]),
   );
-  const candidates = [...state.candidates].sort((a, b) =>
-    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-  );
+  const candidates = [...state.candidates].sort(compareCandidateIds);
   for (const candidate of candidates) {
     hash.update(
       JSON.stringify([

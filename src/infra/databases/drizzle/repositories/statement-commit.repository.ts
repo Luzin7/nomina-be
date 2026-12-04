@@ -42,6 +42,30 @@ type SelectedRow = { row: ParsedRow; rowNumber: number; categoryId: string };
 type LinkedRow = { row: ParsedRow; rowNumber: number; transactionId: string };
 type LockedAccount = { balance: number; timezone: string };
 
+function assertReviewedDecision(
+  row: ReturnType<typeof groupStatementMatches>[number],
+  decision: StatementDecision | undefined,
+): void {
+  if (decision?.decision === 'link') {
+    if (
+      !row.match.candidates.some(
+        (candidate) =>
+          candidate.id === decision.transactionId &&
+          candidate.status === TransactionStatus.COMPLETED,
+      )
+    )
+      throw new StatementRowDecisionError();
+    return;
+  }
+  if (decision?.decision !== 'import') return;
+  const hasPayment =
+    row.alerts.length > 0 ||
+    row.match.suspectedKinds.includes('card_payment') ||
+    row.match.suspectedKinds.includes('own_transfer');
+  if (hasPayment && decision.confirmedOrdinary !== true)
+    throw new StatementPaymentReviewError();
+}
+
 function selectRows(
   rows: ParsedRow[],
   decisions: StatementDecision[],
@@ -192,8 +216,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     for (const expected of requested) {
       const actual = found.find((category) => category.id === expected.id);
       if (
-        !actual ||
-        actual.workspaceId !== null ||
+        actual?.workspaceId !== null ||
         !actual.isSystemCategory ||
         actual.isHidden ||
         actual.name !== expected.name ||
@@ -309,25 +332,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
       request.decisions.map((decision) => [decision.nativeId, decision]),
     );
     for (const row of groupStatementMatches(rows, candidates)) {
-      const decision = decisions.get(row.nativeId);
-      if (decision?.decision === 'link') {
-        if (
-          !row.match.candidates.some(
-            (candidate) =>
-              candidate.id === decision.transactionId &&
-              candidate.status === TransactionStatus.COMPLETED,
-          )
-        )
-          throw new StatementRowDecisionError();
-        continue;
-      }
-      if (decision?.decision !== 'import') continue;
-      const hasPayment =
-        row.alerts.length > 0 ||
-        row.match.suspectedKinds.includes('card_payment') ||
-        row.match.suspectedKinds.includes('own_transfer');
-      if (hasPayment && decision.confirmedOrdinary !== true)
-        throw new StatementPaymentReviewError();
+      assertReviewedDecision(row, decisions.get(row.nativeId));
     }
   }
 
@@ -363,8 +368,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
           ? TransactionType.INCOME
           : TransactionType.EXPENSE;
       if (
-        !category ||
-        category.type !== type ||
+        category?.type !== type ||
         SYSTEM_CATEGORY_LIST.some((system) => system.id === category.id)
       )
         throw new StatementRowDecisionError();
