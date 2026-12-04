@@ -57,7 +57,11 @@ type RedisServiceUnderTest = {
   del(key: string): Promise<boolean>;
   exists(key: string): Promise<boolean>;
   delByPattern(pattern: string): Promise<number>;
-  readCounter(key: string, initialValue: number): Promise<number | null>;
+  readCounter(
+    key: string,
+    initialValue: number,
+    workspaceId?: string,
+  ): Promise<number | null>;
   incrementCounter(key: string, initialValue: number): Promise<number | null>;
 };
 
@@ -66,6 +70,7 @@ function loadRedisService(
     enabled?: boolean;
     clientCreationFails?: boolean;
     useUrl?: boolean;
+    guard?: { canReadCached(workspaceId: string): Promise<boolean> };
   } = {},
 ): RedisServiceUnderTest {
   const {
@@ -87,10 +92,13 @@ function loadRedisService(
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- a fresh instance must re-read REDIS_ENABLED from the env
   const module = require('./RedisService') as {
-    RedisService: new (config: ConfigService) => unknown;
+    RedisService: new (config: ConfigService, guard?: unknown) => unknown;
   };
 
-  return new module.RedisService({} as ConfigService) as RedisServiceUnderTest;
+  return new module.RedisService(
+    {} as ConfigService,
+    options.guard,
+  ) as RedisServiceUnderTest;
 }
 
 function loadRedisUnavailableError(): new (message: string) => Error {
@@ -585,6 +593,33 @@ describe('RedisService counters', () => {
   beforeEach(() => {
     mockCaptureException.mockClear();
     mockClient.multi.mockReset();
+  });
+
+  it('does not read a cached generation while an import is pending', async () => {
+    const guard = { canReadCached: jest.fn().mockResolvedValue(false) };
+    const service = loadRedisService({ guard });
+    await expect(service.readCounter(KEY, INITIAL, 'ws-1')).resolves.toBe(-1);
+    expect(guard.canReadCached).toHaveBeenCalledWith('ws-1');
+    expect(mockClient.multi).not.toHaveBeenCalled();
+  });
+
+  it('bypasses cached generation if the safety guard is unavailable', async () => {
+    const service = loadRedisService();
+    await expect(service.readCounter(KEY, INITIAL, 'ws-1')).resolves.toBe(-1);
+    expect(mockClient.multi).not.toHaveBeenCalled();
+  });
+
+  it('reads the generation when the workspace has no pending import', async () => {
+    const transaction = makeMulti([
+      [null, 'OK'],
+      [null, String(INITIAL)],
+    ]);
+    const guard = { canReadCached: jest.fn().mockResolvedValue(true) };
+    const service = loadRedisService({ guard });
+    await expect(service.readCounter(KEY, INITIAL, 'ws-1')).resolves.toBe(
+      INITIAL,
+    );
+    expect(transaction.exec).toHaveBeenCalledTimes(1);
   });
 
   it('reads a counter with SET NX then GET in one transaction', async () => {

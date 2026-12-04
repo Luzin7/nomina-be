@@ -546,7 +546,7 @@ describe('month scoped report generation', () => {
       .spyOn(Logger.prototype, 'log')
       .mockImplementation(() => undefined);
     postgres = await startPostgres();
-    valkey = await startValkey();
+    valkey = await startValkey(postgres.db);
     app = await createApplication(postgres.db, valkey.cache);
   });
 

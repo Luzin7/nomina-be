@@ -18,6 +18,15 @@ import { DrizzleStatementCacheInvalidationRepository } from '@infra/databases/dr
 import { StatementCacheInvalidationService } from '@modules/statement-import/cache/statement-cache-invalidation.service';
 import { CommitStatementService } from '@modules/statement-import/features/commit-statement/commit-statement.service';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
+import { RedisService } from '@infra/cache/redis/RedisService';
+import { StatementCacheReadGuard } from '@infra/cache/statement-cache-read-guard';
+import { env } from '@infra/env';
+import { ConfigService } from '@nestjs/config';
+import { GenericContainer } from 'testcontainers';
+import { readLedgerGeneration } from '@shared/cache/report-cache';
+import { buildCacheKey } from '@shared/cache/cache-key';
+import { readThrough } from '@shared/cache/read-through';
+import { right } from '@shared/core/errors/Either';
 import { BalanceEvolutionService } from '@modules/report/features/get-balance-evolution/get-balance-evolution.handler';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { MonthProjectionRepositoryImplementation } from '@infra/databases/drizzle/repositories/month-projection.repository';
@@ -82,6 +91,7 @@ describe('atomic statement commit', () => {
   let transactionRepository: TransactionRepositoryImplementation;
   let candidateRepository: DrizzleStatementCandidateRepository;
   let cacheRepository: DrizzleStatementCacheInvalidationRepository;
+  let database: DrizzleService;
   let evolution: BalanceEvolutionService;
   let projection: MonthProjectionRepositoryImplementation;
 
@@ -96,6 +106,7 @@ describe('atomic statement commit', () => {
     const db = drizzle(client, { schema });
     await migrate(db, { migrationsFolder: resolve(process.cwd(), 'drizzle') });
     const service = new DrizzleService(db);
+    database = service;
     projection = new MonthProjectionRepositoryImplementation(service);
     const date = new DayJsDateProvider();
     jest.spyOn(date, 'now').mockReturnValue(new Date('2026-12-03T12:00:00Z'));
@@ -157,6 +168,9 @@ describe('atomic statement commit', () => {
     expect(Number(state.batches)).toBe(1);
     expect(Number(state.balance)).toBe(10000);
     expect(Number(state.movements)).toBe(10000);
+    const [outbox] =
+      await client`SELECT count(*)::int AS total FROM statement_cache_invalidations WHERE workspace_id = 'ws-commit'`;
+    expect(outbox.total).toBe(1);
   });
 
   it('repairs cache after a committed import without repeating the transaction', async () => {
@@ -187,6 +201,88 @@ describe('atomic statement commit', () => {
     const [state] =
       await client`SELECT count(*)::int AS total FROM transactions WHERE account_id = 'account-commit'`;
     expect(state.total).toBe(1);
+  });
+
+  it('reads fresh data across clients when invalidation fails and Redis keys are evicted', async () => {
+    const redisContainer = await new GenericContainer(
+      'valkey/valkey:8.1-alpine',
+    )
+      .withExposedPorts(6379)
+      .start();
+    const previous = { enabled: env.REDIS_ENABLED, url: env.REDIS_URL };
+    env.REDIS_ENABLED = true;
+    env.REDIS_URL = `redis://${redisContainer.getHost()}:${redisContainer.getMappedPort(6379)}`;
+    const guard = new StatementCacheReadGuard(database);
+    const writer = new RedisService({} as ConfigService, guard);
+    const reader = new RedisService({} as ConfigService, guard);
+    try {
+      const deadline = Date.now() + 5000;
+      while (!(await writer.ping()) || !(await reader.ping())) {
+        if (Date.now() >= deadline)
+          throw new Error('Valkey did not become ready');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const previousGeneration = await readLedgerGeneration(
+        reader,
+        'ws-commit',
+      );
+      expect(previousGeneration).not.toBeNull();
+      const staleKey = buildCacheKey({
+        route: 'test',
+        version: 'v1',
+        workspaceId: 'ws-commit',
+        generations: { ledger: previousGeneration },
+      });
+      await reader.set(staleKey!, JSON.stringify({ value: 'old' }), 1800);
+      jest
+        .spyOn(writer, 'incrementCounter')
+        .mockImplementationOnce(async () => null);
+      const service = new CommitStatementService(
+        repository,
+        new StatementCacheInvalidationService(cacheRepository, writer),
+      );
+      const first = await service.execute(request());
+      expect(first.value).toMatchObject({
+        replayed: false,
+        cacheStatus: 'pending',
+      });
+      await reader.del('cache-gen:report:ws-commit');
+      const guardedGeneration = await readLedgerGeneration(reader, 'ws-commit');
+      expect(guardedGeneration).toBeNull();
+      expect(
+        await readLedgerGeneration(reader, 'other-workspace'),
+      ).not.toBeNull();
+      const guardedKey = buildCacheKey({
+        route: 'test',
+        version: 'v1',
+        workspaceId: 'ws-commit',
+        generations: { ledger: guardedGeneration },
+      });
+      const observed = await readThrough({
+        cache: reader,
+        key: guardedKey,
+        ttlSeconds: 1800,
+        load: async () => right({ value: 'fresh' }),
+      });
+      expect(observed.value).toEqual({ value: 'fresh' });
+      const retry = await service.execute(request());
+      expect(retry.value).toMatchObject({
+        replayed: true,
+        cacheStatus: 'clean',
+      });
+      expect(await readLedgerGeneration(reader, 'ws-commit')).not.toBe(
+        previousGeneration,
+      );
+      const [state] =
+        await client`SELECT count(*)::int AS total FROM transactions WHERE account_id = 'account-commit'`;
+      expect(state.total).toBe(1);
+    } finally {
+      writer.onModuleDestroy();
+      reader.onModuleDestroy();
+      env.REDIS_ENABLED = previous.enabled;
+      env.REDIS_URL = previous.url;
+      await redisContainer.stop();
+    }
   });
 
   it('applies the net effect when requested', async () => {
@@ -664,6 +760,9 @@ describe('atomic statement commit', () => {
         await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches) AS batches, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance`;
       expect(state.transactions).toBe(0);
       expect(state.batches).toBe(0);
+      const [outbox] =
+        await client`SELECT count(*)::int AS total FROM statement_cache_invalidations`;
+      expect(outbox.total).toBe(0);
       expect(Number(state.balance)).toBe(10000);
       const id = UNCLASSIFIED_CATEGORIES.expense.id;
       const [categories] =

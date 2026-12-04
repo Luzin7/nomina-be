@@ -1,10 +1,12 @@
 import { env } from '@infra/env';
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import { captureException } from '@sentry/nestjs';
 import Redis, { ChainableCommander, RedisOptions } from 'ioredis';
 import { CacheProvider, LockHandle } from '../contracts/CacheProvider';
+import { StatementCacheReadGuard } from '../statement-cache-read-guard';
+import { BYPASS_CACHE_GENERATION } from '@shared/cache/cache-bypass';
 import { RedisReadFailedError } from './errors/RedisReadFailedError';
 import { RedisUnavailableError } from './errors/RedisUnavailableError';
 
@@ -35,7 +37,11 @@ export class RedisService implements CacheProvider, OnModuleDestroy {
   private readonly lastReportedAt = new Map<string, number>();
   public readonly isEnabled: boolean;
 
-  constructor(private readonly configService: ConfigService) {
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional()
+    private readonly statementCacheReadGuard?: StatementCacheReadGuard,
+  ) {
     this.isEnabled = env.REDIS_ENABLED ?? false;
 
     if (this.isEnabled) {
@@ -281,7 +287,16 @@ export class RedisService implements CacheProvider, OnModuleDestroy {
     return totalDeleted;
   }
 
-  async readCounter(key: string, initialValue: number): Promise<number | null> {
+  async readCounter(
+    key: string,
+    initialValue: number,
+    workspaceId?: string,
+  ): Promise<number | null> {
+    if (workspaceId && this.isEnabled) {
+      if (!this.statementCacheReadGuard) return BYPASS_CACHE_GENERATION;
+      if (!(await this.statementCacheReadGuard.canReadCached(workspaceId)))
+        return BYPASS_CACHE_GENERATION;
+    }
     return this.runCounterTransaction('readCounter', key, initialValue, (tx) =>
       tx.get(key),
     );

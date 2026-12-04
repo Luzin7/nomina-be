@@ -16,22 +16,12 @@ export class DrizzleStatementCacheInvalidationRepository extends StatementCacheI
       : 1;
     const rows = await this.drizzle.withStatementTimeout((db) =>
       db
-        .select({ workspaceId: schema.accounts.workspaceId })
-        .from(schema.statementImportBatches)
-        .innerJoin(
-          schema.accounts,
-          eq(schema.accounts.id, schema.statementImportBatches.accountId),
-        )
-        .where(
-          and(
-            eq(schema.statementImportBatches.status, 'committed'),
-            isNull(schema.statementImportBatches.cacheInvalidatedAt),
-          ),
-        )
-        .groupBy(schema.accounts.workspaceId)
+        .select({ workspaceId: schema.statementCacheInvalidations.workspaceId })
+        .from(schema.statementCacheInvalidations)
+        .groupBy(schema.statementCacheInvalidations.workspaceId)
         .orderBy(
-          sql`min(${schema.statementImportBatches.createdAt})`,
-          asc(schema.accounts.workspaceId),
+          sql`min(${schema.statementCacheInvalidations.createdAt})`,
+          asc(schema.statementCacheInvalidations.workspaceId),
         )
         .limit(boundedLimit),
     );
@@ -44,22 +34,12 @@ export class DrizzleStatementCacheInvalidationRepository extends StatementCacheI
       : 1;
     const rows = await this.drizzle.withStatementTimeout((db) =>
       db
-        .select({ id: schema.statementImportBatches.id })
-        .from(schema.statementImportBatches)
-        .innerJoin(
-          schema.accounts,
-          eq(schema.accounts.id, schema.statementImportBatches.accountId),
-        )
-        .where(
-          and(
-            eq(schema.accounts.workspaceId, workspaceId),
-            eq(schema.statementImportBatches.status, 'committed'),
-            isNull(schema.statementImportBatches.cacheInvalidatedAt),
-          ),
-        )
+        .select({ id: schema.statementCacheInvalidations.id })
+        .from(schema.statementCacheInvalidations)
+        .where(eq(schema.statementCacheInvalidations.workspaceId, workspaceId))
         .orderBy(
-          asc(schema.statementImportBatches.createdAt),
-          asc(schema.statementImportBatches.id),
+          asc(schema.statementCacheInvalidations.createdAt),
+          asc(schema.statementCacheInvalidations.id),
         )
         .limit(boundedLimit),
     );
@@ -68,20 +48,30 @@ export class DrizzleStatementCacheInvalidationRepository extends StatementCacheI
 
   async acknowledge(workspaceId: string, batchIds: string[]): Promise<void> {
     if (!batchIds.length) return;
-    const accounts = this.drizzle.db
-      .select({ id: schema.accounts.id })
-      .from(schema.accounts)
-      .where(eq(schema.accounts.workspaceId, workspaceId));
-    await this.drizzle.db
-      .update(schema.statementImportBatches)
-      .set({ cacheInvalidatedAt: sql`now()` })
-      .where(
-        and(
-          inArray(schema.statementImportBatches.id, batchIds),
-          inArray(schema.statementImportBatches.accountId, accounts),
-          eq(schema.statementImportBatches.status, 'committed'),
-          isNull(schema.statementImportBatches.cacheInvalidatedAt),
-        ),
-      );
+    await this.drizzle.db.transaction(async (tx) => {
+      const acknowledged = await tx
+        .delete(schema.statementCacheInvalidations)
+        .where(
+          and(
+            eq(schema.statementCacheInvalidations.workspaceId, workspaceId),
+            inArray(schema.statementCacheInvalidations.id, batchIds),
+          ),
+        )
+        .returning({ id: schema.statementCacheInvalidations.id });
+      if (!acknowledged.length) return;
+      await tx
+        .update(schema.statementImportBatches)
+        .set({ cacheInvalidatedAt: sql`now()` })
+        .where(
+          and(
+            inArray(
+              schema.statementImportBatches.id,
+              acknowledged.map((row) => row.id),
+            ),
+            eq(schema.statementImportBatches.status, 'committed'),
+            isNull(schema.statementImportBatches.cacheInvalidatedAt),
+          ),
+        );
+    });
   }
 }

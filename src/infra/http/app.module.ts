@@ -14,6 +14,7 @@ import { WorkspaceModule } from '@modules/workspace/Workspace.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
+import { CacheReadContextInterceptor } from '@infra/cache/cache-read-context.interceptor';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { AuthModule } from '@providers/auth/Auth.module';
 import { CryptographyModule } from '@providers/cryptography/Cryptography.module';
@@ -67,6 +68,7 @@ import { buildRateLimitOptions } from './throttling/rate-limit.options';
       useClass: AllExceptionsFilter,
     },
     ...APP_GUARDS,
+    { provide: APP_INTERCEPTOR, useClass: CacheReadContextInterceptor },
     {
       provide: APP_INTERCEPTOR,
       useClass: LoggingInterceptor,

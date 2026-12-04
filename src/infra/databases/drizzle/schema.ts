@@ -469,6 +469,25 @@ export const statementImportBatches = pgTable(
   ],
 );
 
+export const statementCacheInvalidations = pgTable(
+  'statement_cache_invalidations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('idx_statement_cache_invalidations_workspace_created').on(
+      table.workspaceId,
+      table.createdAt,
+    ),
+  ],
+);
+
 export const statementImportRows = pgTable(
   'statement_import_rows',
   {

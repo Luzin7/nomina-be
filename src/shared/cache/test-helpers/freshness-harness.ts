@@ -1,5 +1,7 @@
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { RedisService } from '@infra/cache/redis/RedisService';
+import { StatementCacheReadGuard } from '@infra/cache/statement-cache-read-guard';
+import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { RedisModule } from '@infra/cache/Redis.module';
 import { DatabaseModule } from '@infra/databases/Database.module';
 import { DRIZZLE_TOKEN } from '@infra/databases/drizzle/drizzle.provider';
@@ -89,7 +91,7 @@ async function waitUntilReady(cache: RedisService): Promise<void> {
   throw new Error(`valkey did not become ready within ${READY_TIMEOUT_MS} ms`);
 }
 
-export async function startValkey(): Promise<ValkeyHandle> {
+export async function startValkey(db: TestDatabase): Promise<ValkeyHandle> {
   const container: StartedTestContainer = await new GenericContainer(
     VALKEY_IMAGE,
   )
@@ -97,7 +99,10 @@ export async function startValkey(): Promise<ValkeyHandle> {
     .start();
   const url = `redis://${container.getHost()}:${container.getMappedPort(VALKEY_PORT)}`;
   Object.assign(env, { REDIS_ENABLED: true, REDIS_URL: url });
-  const cache = new RedisService(new ConfigService());
+  const cache = new RedisService(
+    new ConfigService(),
+    new StatementCacheReadGuard(new DrizzleService(db)),
+  );
   await waitUntilReady(cache);
 
   return {

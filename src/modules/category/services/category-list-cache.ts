@@ -15,6 +15,7 @@ export const readCategoryGeneration = (
   readGenerationCounter({
     cache,
     route: 'category',
+    workspaceId,
     counterKey: categoryGenerationKey(workspaceId),
   });
 

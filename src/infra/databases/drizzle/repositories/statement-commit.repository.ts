@@ -425,6 +425,10 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
       status: 'committed',
       expiresAt: new Date(),
     });
+    await tx.insert(schema.statementCacheInvalidations).values({
+      id: batchId,
+      workspaceId: request.workspaceId,
+    });
     for (let index = 0; index < values.length; index += 500) {
       const chunk = values.slice(index, index + 500);
       await tx.insert(schema.transactions).values(
