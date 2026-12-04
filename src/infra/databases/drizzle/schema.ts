@@ -469,6 +469,13 @@ export const statementImportBatches = pgTable(
   ],
 );
 
+export const statementImportRevisions = pgTable('statement_import_revisions', {
+  workspaceId: text('workspace_id')
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  revision: text('revision').notNull(),
+});
+
 export const statementCacheInvalidations = pgTable(
   'statement_cache_invalidations',
   {

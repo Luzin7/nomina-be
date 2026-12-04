@@ -429,6 +429,13 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
       id: batchId,
       workspaceId: request.workspaceId,
     });
+    await tx
+      .insert(schema.statementImportRevisions)
+      .values({ workspaceId: request.workspaceId, revision: batchId })
+      .onConflictDoUpdate({
+        target: schema.statementImportRevisions.workspaceId,
+        set: { revision: batchId },
+      });
     for (let index = 0; index < values.length; index += 500) {
       const chunk = values.slice(index, index + 500);
       await tx.insert(schema.transactions).values(

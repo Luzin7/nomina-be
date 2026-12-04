@@ -16,6 +16,9 @@ import { CommitStatementController } from './features/commit-statement/commit-st
 import { StatementCacheInvalidationService } from './cache/statement-cache-invalidation.service';
 import { StatementCacheRepairJob } from './cache/statement-cache-repair.job';
 import { StatementCacheRepairController } from './cache/statement-cache-repair.controller';
+import { DrizzleStatementRevisionRepository } from '@infra/databases/drizzle/repositories/statement-revision.repository';
+import { StatementRevisionRepository } from './repositories/statement-revision.repository';
+import { GetStatementRevisionController } from './features/get-statement-revision/get-statement-revision.controller';
 
 @Module({
   imports: [DatabaseModule, WorkspaceModule, DateModule],
@@ -23,6 +26,7 @@ import { StatementCacheRepairController } from './cache/statement-cache-repair.c
     PreviewStatementController,
     CommitStatementController,
     StatementCacheRepairController,
+    GetStatementRevisionController,
   ],
   providers: [
     PreviewStatementService,
@@ -30,6 +34,10 @@ import { StatementCacheRepairController } from './cache/statement-cache-repair.c
     StatementCacheInvalidationService,
     StatementCacheRepairJob,
     StatementPreviewTokenService,
+    {
+      provide: StatementRevisionRepository,
+      useClass: DrizzleStatementRevisionRepository,
+    },
     {
       provide: StatementCandidateRepository,
       useClass: DrizzleStatementCandidateRepository,

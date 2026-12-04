@@ -35,6 +35,9 @@ import postgres from 'postgres';
 import request from 'supertest';
 import { CommitStatementController } from './commit-statement.controller';
 import { CommitStatementService } from './commit-statement.service';
+import { GetStatementRevisionController } from '@modules/statement-import/features/get-statement-revision/get-statement-revision.controller';
+import { StatementRevisionRepository } from '@modules/statement-import/repositories/statement-revision.repository';
+import { DrizzleStatementRevisionRepository } from '@infra/databases/drizzle/repositories/statement-revision.repository';
 
 jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
 jest.setTimeout(180_000);
@@ -67,12 +70,20 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
       modulusLength: 2048,
     });
     const module = await Test.createTestingModule({
-      controllers: [PreviewStatementController, CommitStatementController],
+      controllers: [
+        PreviewStatementController,
+        CommitStatementController,
+        GetStatementRevisionController,
+      ],
       providers: [
         PreviewStatementService,
         CommitStatementService,
         StatementPreviewTokenService,
         StatementCacheInvalidationService,
+        {
+          provide: StatementRevisionRepository,
+          useClass: DrizzleStatementRevisionRepository,
+        },
         { provide: DrizzleService, useValue: new DrizzleService(db) },
         { provide: DateProvider, useValue: new DayJsDateProvider() },
         {
@@ -136,6 +147,14 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
   });
 
   it('reviews and imports exactly once while preserving the current balance', async () => {
+    const before = await request(app.getHttpServer())
+      .get('/statement-import/revision')
+      .expect(200);
+    expect(before.body.data).toEqual({
+      workspaceId: 'ws-http',
+      revision: null,
+    });
+    expect(before.headers['cache-control']).toContain('no-store');
     const preview = await request(app.getHttpServer())
       .post(`/statement-import/${accountId}/preview`)
       .attach('file', file, 'statement.ofx')
@@ -154,6 +173,13 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
     expect(first.body.data).toMatchObject({
       replayed: false,
       cacheStatus: 'clean',
+    });
+    const after = await request(app.getHttpServer())
+      .get('/statement-import/revision')
+      .expect(200);
+    expect(after.body.data).toEqual({
+      workspaceId: 'ws-http',
+      revision: first.body.data.batchId,
     });
     const retry = await request(app.getHttpServer())
       .post(`/statement-import/${accountId}/commit`)

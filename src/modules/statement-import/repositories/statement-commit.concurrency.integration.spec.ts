@@ -203,6 +203,89 @@ describe('atomic statement commit', () => {
     expect(state.total).toBe(1);
   });
 
+  it('keeps the workspace revision after an account deletion and a replay does not change it', async () => {
+    await repository.execute(request());
+    const [first] =
+      await client`SELECT revision FROM statement_import_revisions WHERE workspace_id = 'ws-commit'`;
+    expect(first.revision).toEqual(expect.any(String));
+    await repository.execute(request());
+    const [replayed] =
+      await client`SELECT revision FROM statement_import_revisions WHERE workspace_id = 'ws-commit'`;
+    expect(replayed.revision).toBe(first.revision);
+    const nextFile = Buffer.from(
+      file.toString().replace('id-1', 'id-2').replace('-10.00', '-30.00'),
+    );
+    const candidates = await candidateRepository.findCandidates({
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      timezone: 'America/Sao_Paulo',
+      startDate: '2026-11-29',
+      endDate: '2026-12-01',
+    });
+    const nextToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-commit',
+      fingerprint: statementPreviewFingerprint({
+        workspaceId: 'ws-commit',
+        accountId: 'account-commit',
+        balanceCents: 10_000n,
+        timezone: 'America/Sao_Paulo',
+        file: nextFile,
+        candidates,
+      }),
+    });
+    await repository.execute({
+      ...request(),
+      file: nextFile,
+      reviewToken: nextToken,
+      decisions: [
+        { nativeId: 'id-2', decision: 'import', categoryId: 'category-commit' },
+      ],
+    });
+    const [next] =
+      await client`SELECT revision FROM statement_import_revisions WHERE workspace_id = 'ws-commit'`;
+    expect(next.revision).not.toBe(first.revision);
+    await client`DELETE FROM accounts WHERE id = 'account-commit'`;
+    const [afterDeletion] =
+      await client`SELECT revision FROM statement_import_revisions WHERE workspace_id = 'ws-commit'`;
+    expect(afterDeletion.revision).toBe(next.revision);
+  });
+
+  it('keeps a committed revision when two accounts import concurrently', async () => {
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('account-second', 'ws-commit', 'Second', 'CHECKING', 10000)`;
+    const secondFingerprint = statementPreviewFingerprint({
+      workspaceId: 'ws-commit',
+      accountId: 'account-second',
+      balanceCents: 10_000n,
+      timezone: 'America/Sao_Paulo',
+      file,
+      candidates: [],
+    });
+    const secondToken = tokens.issue({
+      actorId: 'user-commit',
+      workspaceId: 'ws-commit',
+      accountId: 'account-second',
+      fingerprint: secondFingerprint,
+    });
+    const results = await Promise.all([
+      repository.execute(request()),
+      repository.execute({
+        ...request(),
+        accountId: 'account-second',
+        reviewToken: secondToken,
+      }),
+    ]);
+    const [revision] =
+      await client`SELECT revision FROM statement_import_revisions WHERE workspace_id = 'ws-commit'`;
+    expect(results.map((result) => result.batchId)).toContain(
+      revision.revision,
+    );
+    const [pending] =
+      await client`SELECT count(*)::int AS total FROM statement_cache_invalidations WHERE workspace_id = 'ws-commit'`;
+    expect(pending.total).toBe(2);
+  });
+
   it('reads fresh data across clients when invalidation fails and Redis keys are evicted', async () => {
     const redisContainer = await new GenericContainer(
       'valkey/valkey:8.1-alpine',
@@ -763,6 +846,9 @@ describe('atomic statement commit', () => {
       const [outbox] =
         await client`SELECT count(*)::int AS total FROM statement_cache_invalidations`;
       expect(outbox.total).toBe(0);
+      const [revision] =
+        await client`SELECT count(*)::int AS total FROM statement_import_revisions`;
+      expect(revision.total).toBe(0);
       expect(Number(state.balance)).toBe(10000);
       const id = UNCLASSIFIED_CATEGORIES.expense.id;
       const [categories] =
