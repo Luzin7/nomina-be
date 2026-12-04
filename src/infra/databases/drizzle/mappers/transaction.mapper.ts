@@ -1,6 +1,7 @@
 import { TransactionStatus, TransactionType } from '@constants/enums';
 import * as schema from '@infra/databases/drizzle/schema';
 import { Transaction } from '@modules/transaction/entities/Transaction';
+import { normaliseMerchant } from '@shared/utils/normalise-merchant';
 
 type TransactionDrizzle = typeof schema.transactions.$inferSelect;
 type TransactionDrizzleWithAuthor = TransactionDrizzle & {
@@ -9,6 +10,13 @@ type TransactionDrizzleWithAuthor = TransactionDrizzle & {
 type TransactionDrizzleInsert = typeof schema.transactions.$inferInsert;
 
 export class TransactionMapper {
+  static toNewDatabase(entity: Transaction): TransactionDrizzleInsert {
+    return {
+      ...TransactionMapper.toDatabase(entity),
+      merchantKey: normaliseMerchant(entity.title) || null,
+    };
+  }
+
   static toDomain(raw: TransactionDrizzleWithAuthor): Transaction {
     return Transaction.restore(
       {

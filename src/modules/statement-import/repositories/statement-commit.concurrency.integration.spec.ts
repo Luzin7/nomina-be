@@ -1,6 +1,7 @@
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { DrizzleStatementCommitRepository } from '@infra/databases/drizzle/repositories/statement-commit.repository';
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
+import { DrizzleStatementMerchantRepository } from '@infra/databases/drizzle/repositories/statement-merchant.repository';
 import * as schema from '@infra/databases/drizzle/schema';
 import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
@@ -26,7 +27,7 @@ import { GenericContainer } from 'testcontainers';
 import { readLedgerGeneration } from '@shared/cache/report-cache';
 import { buildCacheKey } from '@shared/cache/cache-key';
 import { readThrough } from '@shared/cache/read-through';
-import { right } from '@shared/core/errors/Either';
+import { left, right } from '@shared/core/errors/Either';
 import { BalanceEvolutionService } from '@modules/report/features/get-balance-evolution/get-balance-evolution.handler';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { MonthProjectionRepositoryImplementation } from '@infra/databases/drizzle/repositories/month-projection.repository';
@@ -171,6 +172,79 @@ describe('atomic statement commit', () => {
     const [outbox] =
       await client`SELECT count(*)::int AS total FROM statement_cache_invalidations WHERE workspace_id = 'ws-commit'`;
     expect(outbox.total).toBe(1);
+  });
+
+  it('stores a merchant key for new imported transactions', async () => {
+    await repository.execute(request());
+    const [transaction] =
+      await client`SELECT merchant_key FROM transactions WHERE account_id = 'account-commit'`;
+    expect(transaction.merchant_key).toBe('EXAMPLE');
+  });
+
+  it('suggests the latest eligible category only within the requested workspace and type', async () => {
+    await client`INSERT INTO categories (id, workspace_id, name, type) VALUES ('older', 'ws-commit', 'Older', 'EXPENSE'), ('newer', 'ws-commit', 'Newer', 'EXPENSE'), ('hidden', 'ws-commit', 'Hidden', 'EXPENSE')`;
+    await client`UPDATE categories SET is_hidden = true WHERE id = 'hidden'`;
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, merchant_key, amount, date, type, status) VALUES ('old', 'ws-commit', 'account-commit', 'older', 'Store', 'STORE', 100, '2026-10-01', 'EXPENSE', 'COMPLETED'), ('new', 'ws-commit', 'account-commit', 'newer', 'Store', 'STORE', 100, '2026-11-01', 'EXPENSE', 'COMPLETED'), ('hidden-tx', 'ws-commit', 'account-commit', 'hidden', 'Store', 'STORE', 100, '2026-12-01', 'EXPENSE', 'COMPLETED')`;
+    const merchant = new DrizzleStatementMerchantRepository(database);
+    const result = await merchant.findLatest({
+      workspaceId: 'ws-commit',
+      keys: [
+        { merchantKey: 'STORE', type: TransactionType.EXPENSE },
+        { merchantKey: 'STORE', type: TransactionType.INCOME },
+      ],
+    });
+    expect(result).toEqual([
+      { merchantKey: 'STORE', type: 'EXPENSE', categoryId: 'newer' },
+    ]);
+    expect(
+      await merchant.findLatest({
+        workspaceId: 'another-workspace',
+        keys: [{ merchantKey: 'STORE', type: TransactionType.EXPENSE }],
+      }),
+    ).toEqual([]);
+    await client`UPDATE transactions SET title = 'Different shop' WHERE id = 'new'`;
+    expect(
+      await merchant.findLatest({
+        workspaceId: 'ws-commit',
+        keys: [{ merchantKey: 'STORE', type: TransactionType.EXPENSE }],
+      }),
+    ).toEqual([]);
+  });
+
+  it('resolves ten thousand merchant keys with fifty thousand history rows', async () => {
+    await client`INSERT INTO transactions (id, workspace_id, account_id, category_id, title, merchant_key, amount, date, type, status)
+      SELECT 'history-' || n, 'ws-commit', 'account-commit', 'category-commit', 'STORE' || chr(65 + (n % 10000) / 676) || chr(65 + ((n % 10000) % 676) / 26) || chr(65 + (n % 10000) % 26), 'STORE' || chr(65 + (n % 10000) / 676) || chr(65 + ((n % 10000) % 676) / 26) || chr(65 + (n % 10000) % 26), 100, '2026-11-01', 'EXPENSE', 'COMPLETED'
+      FROM generate_series(0, 49999) n`;
+    const merchant = new DrizzleStatementMerchantRepository(database);
+    const keys = Array.from({ length: 10000 }, (_, index) => ({
+      merchantKey: `STORE${String.fromCharCode(65 + Math.floor(index / 676), 65 + Math.floor((index % 676) / 26), 65 + (index % 26))}`,
+      type: TransactionType.EXPENSE as const,
+    }));
+    const result = await merchant.findLatest({
+      workspaceId: 'ws-commit',
+      keys,
+    });
+    expect(result).toHaveLength(10000);
+    expect(result.every((row) => row.categoryId === 'category-commit')).toBe(
+      true,
+    );
+  });
+
+  it('clears an imported merchant key when the transaction title changes', async () => {
+    await repository.execute(request());
+    const [transaction] = await client`SELECT id FROM transactions`;
+    const result = await transactionRepository.updateWithBalanceEffect(
+      transaction.id,
+      (current) => {
+        const updated = current.updateDetails('Another merchant', null);
+        if (updated.isLeft()) return left(updated.value);
+        return right(current);
+      },
+      { actorId: 'user-commit' },
+    );
+    expect(result.isRight()).toBe(true);
+    const [updated] = await client`SELECT merchant_key FROM transactions`;
+    expect(updated.merchant_key).toBeNull();
   });
 
   it('rejects the same transaction from a different overlapping file', async () => {
@@ -1221,6 +1295,12 @@ describe('atomic statement commit', () => {
     const [state] =
       await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT balance FROM accounts WHERE id = 'account-commit') AS balance`;
     expect(state).toMatchObject({ transactions: 0, balance: '10000' });
+    await repository.execute({
+      ...input,
+      decisions: [{ ...input.decisions[0], confirmedOrdinary: true }],
+    });
+    const [transaction] = await client`SELECT merchant_key FROM transactions`;
+    expect(transaction.merchant_key).toBeNull();
   });
 
   it('rejects a posted bank transaction dated in the future', async () => {

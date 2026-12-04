@@ -8,6 +8,8 @@ import { StatementCandidateRepository } from '@modules/statement-import/reposito
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
 import { StatementRevisionRepository } from '@modules/statement-import/repositories/statement-revision.repository';
+import { StatementMerchantRepository } from '@modules/statement-import/repositories/statement-merchant.repository';
+import { TransactionType } from '@constants/enums';
 
 const file = Buffer.from(
   'OFXHEADER:100\n<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST><STMTTRN><DTPOSTED>20261130\n<TRNAMT>-84.90\n<FITID>id-1\n<MEMO>Mercado\n</STMTTRN></BANKTRANLIST></OFX>',
@@ -26,6 +28,9 @@ describe('preview statement', () => {
   const tokens = {
     issue: jest.fn().mockReturnValue('signed-preview'),
   } as unknown as jest.Mocked<StatementPreviewTokenService>;
+  const merchants = {
+    findLatest: jest.fn(),
+  } as unknown as jest.Mocked<StatementMerchantRepository>;
   const service = new PreviewStatementService(
     accounts,
     candidates,
@@ -34,6 +39,7 @@ describe('preview statement', () => {
     {
       countModified: jest.fn().mockResolvedValue(0),
     } as unknown as StatementRevisionRepository,
+    merchants,
   );
   const request = {
     actorId: 'user-1',
@@ -47,6 +53,26 @@ describe('preview statement', () => {
     candidates.findCandidates.mockResolvedValue([]);
     timezone.execute.mockResolvedValue('America/Sao_Paulo');
     tokens.issue.mockReturnValue('signed-preview');
+    merchants.findLatest.mockResolvedValue([]);
+  });
+
+  it('offers an editable category suggestion for a new merchant match', async () => {
+    accounts.findById.mockResolvedValue(makeCheckingAccount());
+    merchants.findLatest.mockResolvedValue([
+      {
+        merchantKey: 'MERCADO',
+        type: TransactionType.EXPENSE,
+        categoryId: 'food',
+      },
+    ]);
+    const result = await service.execute(request);
+    if (result.isLeft()) throw result.value;
+    expect(merchants.findLatest).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      keys: [{ merchantKey: 'MERCADO', type: 'EXPENSE' }],
+    });
+    expect(result.value.rows[0]).toMatchObject({ suggestedCategoryId: 'food' });
+    expect(result.value.rows[0].merchantGroup).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it('returns parsed rows without changing the account balance', async () => {
@@ -65,6 +91,7 @@ describe('preview statement', () => {
           amountCents: -8490,
           nativeId: 'id-1',
           description: 'Mercado',
+          merchantGroup: expect.stringMatching(/^[a-f0-9]{64}$/),
           alerts: [],
           match: {
             classification: 'new',

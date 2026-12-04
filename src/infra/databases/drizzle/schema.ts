@@ -361,6 +361,7 @@ export const transactions = pgTable(
       })
       .notNull(),
     title: text('title').notNull(),
+    merchantKey: text('merchant_key'),
     description: text('description'),
     amount: bigint('amount', { mode: 'number' }).notNull(),
     date: timestamp('date', { withTimezone: true, mode: 'date' }).notNull(),
@@ -395,6 +396,10 @@ export const transactions = pgTable(
     }).$onUpdate(() => new Date()),
   },
   (table) => [
+    index('idx_transactions_workspace_merchant').on(
+      table.workspaceId,
+      table.merchantKey,
+    ),
     index('transactions_workspace_id_status_date_type_idx').on(
       table.workspaceId,
       table.status,
@@ -453,7 +458,9 @@ export const statementImportBatches = pgTable(
       table.accountId,
       table.createdAt.desc(),
     ),
-    index('idx_statement_import_modified_file').on(table.accountId, table.fileHash).where(sql`${table.status} = 'modified'`),
+    index('idx_statement_import_modified_file')
+      .on(table.accountId, table.fileHash)
+      .where(sql`${table.status} = 'modified'`),
     index('idx_statement_import_pending_cache')
       .on(table.createdAt)
       .where(

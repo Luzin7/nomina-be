@@ -37,6 +37,8 @@ import { Injectable } from '@nestjs/common';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { and, count, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
+import { normaliseMerchant } from '@shared/utils/normalise-merchant';
+import { statementRowAlerts } from '@modules/statement-import/recognition/statement-row-alerts';
 
 type ParsedRow = ReturnType<typeof parseOfxStatement>['rows'][number];
 type SelectedRow = {
@@ -516,6 +518,9 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
           accountId: request.accountId,
           categoryId: entry.categoryId,
           title: entry.row.description,
+          merchantKey: statementRowAlerts(entry.row).length
+            ? null
+            : normaliseMerchant(entry.row.description) || null,
           amount: Math.abs(entry.row.amountCents),
           date: entry.date,
           type:

@@ -286,7 +286,7 @@ export class RecurringTransactionRepositoryImplementation implements RecurringTr
       if (transactions.length > 0) {
         const inserted = await tx
           .insert(schema.transactions)
-          .values(transactions.map(TransactionMapper.toDatabase))
+          .values(transactions.map(TransactionMapper.toNewDatabase))
           .onConflictDoNothing({
             target: [schema.transactions.recurringId, schema.transactions.date],
           })

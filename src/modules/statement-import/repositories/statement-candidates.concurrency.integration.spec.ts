@@ -14,6 +14,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
+import { DrizzleStatementMerchantRepository } from '@infra/databases/drizzle/repositories/statement-merchant.repository';
 import { DrizzleStatementRevisionRepository } from '@infra/databases/drizzle/repositories/statement-revision.repository';
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
 import { StatementPreviewTokenService } from '@modules/statement-import/preview/statement-preview-token.service';
@@ -122,6 +123,9 @@ describe('statement matching candidates', () => {
       timezone,
       tokens,
       new DrizzleStatementRevisionRepository(
+        new DrizzleService(drizzle(client, { schema })),
+      ),
+      new DrizzleStatementMerchantRepository(
         new DrizzleService(drizzle(client, { schema })),
       ),
     );

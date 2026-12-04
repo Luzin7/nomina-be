@@ -14,6 +14,11 @@ import { Either, left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { StatementRevisionRepository } from '@modules/statement-import/repositories/statement-revision.repository';
 import { createHash } from 'node:crypto';
+import {
+  merchantLookupKey,
+  merchantLookupKeys,
+} from '@modules/statement-import/recognition/merchant-lookup';
+import { StatementMerchantRepository } from '@modules/statement-import/repositories/statement-merchant.repository';
 
 type PreviewRequest = {
   actorId: string;
@@ -23,7 +28,12 @@ type PreviewRequest = {
 };
 type ParsedStatement = ReturnType<typeof parseOfxStatement>;
 type PreviewResponse = Omit<ParsedStatement, 'rows'> & {
-  rows: ReturnType<typeof groupStatementMatches>;
+  rows: Array<
+    ReturnType<typeof groupStatementMatches>[number] & {
+      suggestedCategoryId?: string;
+      merchantGroup?: string;
+    }
+  >;
   accountIdentityVerified: false;
   reviewFingerprint: string;
   reviewToken: string;
@@ -37,6 +47,7 @@ export class PreviewStatementService {
     private readonly timezone: GetWorkspaceTimezoneService,
     private readonly tokens: StatementPreviewTokenService,
     private readonly revisions: StatementRevisionRepository,
+    private readonly merchants: StatementMerchantRepository,
   ) {}
 
   async execute({
@@ -75,9 +86,31 @@ export class PreviewStatementService {
           createHash('sha256').update(file).digest('hex'),
         ),
       });
+      const rows = groupStatementMatches(statement.rows, matches);
+      const suggestions = await this.merchants.findLatest({
+        workspaceId,
+        keys: merchantLookupKeys(rows),
+      });
+      const categories = new Map(
+        suggestions.map(({ merchantKey, type, categoryId }) => [
+          JSON.stringify([merchantKey, type]),
+          categoryId,
+        ]),
+      );
       return right({
         ...statement,
-        rows: groupStatementMatches(statement.rows, matches),
+        rows: rows.map((row) => {
+          const key = merchantLookupKey(row);
+          if (!key) return row;
+          const identifier = JSON.stringify([key.merchantKey, key.type]);
+          const merchantGroup = createHash('sha256')
+            .update(identifier)
+            .digest('hex');
+          const categoryId = categories.get(identifier);
+          return categoryId
+            ? { ...row, merchantGroup, suggestedCategoryId: categoryId }
+            : { ...row, merchantGroup };
+        }),
         accountIdentityVerified: false,
         reviewFingerprint,
         reviewToken: this.tokens.issue({

@@ -1,5 +1,7 @@
 import { DatabaseModule } from '@infra/databases/Database.module';
 import { DrizzleStatementCandidateRepository } from '@infra/databases/drizzle/repositories/statement-candidate.repository';
+import { DrizzleStatementMerchantRepository } from '@infra/databases/drizzle/repositories/statement-merchant.repository';
+import { StatementMerchantRepository } from '@modules/statement-import/repositories/statement-merchant.repository';
 import { DrizzleStatementCommitRepository } from '@infra/databases/drizzle/repositories/statement-commit.repository';
 import { DrizzleStatementCacheInvalidationRepository } from '@infra/databases/drizzle/repositories/statement-cache-invalidation.repository';
 import { WorkspaceModule } from '@modules/workspace/Workspace.module';
@@ -30,6 +32,10 @@ import { GetStatementRevisionController } from './features/get-statement-revisio
   ],
   providers: [
     PreviewStatementService,
+    {
+      provide: StatementMerchantRepository,
+      useClass: DrizzleStatementMerchantRepository,
+    },
     CommitStatementService,
     StatementCacheInvalidationService,
     StatementCacheRepairJob,
