@@ -175,6 +175,15 @@ describe('atomic statement commit', () => {
     expect(outbox.total).toBe(1);
   });
 
+  it('sets the normal transaction timestamps and actor on import', async () => {
+    await repository.execute(request());
+    const [transaction] =
+      await client`SELECT created_at, updated_at, created_by FROM transactions WHERE account_id = 'account-commit'`;
+    expect(transaction.created_at).not.toBeNull();
+    expect(transaction.updated_at).not.toBeNull();
+    expect(transaction.created_by).toBe('user-commit');
+  });
+
   it('stores a merchant key for new imported transactions', async () => {
     await repository.execute(request());
     const [transaction] =
@@ -1423,9 +1432,9 @@ describe('atomic statement commit', () => {
 
   it('rolls back the whole import when a later insertion fails', async () => {
     const rows = Array.from(
-      { length: 501 },
+      { length: 1001 },
       (_, index) =>
-        `<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-10.00\n<FITID>row-${index}\n<MEMO>${index === 500 ? 'Force failure' : 'Example'}\n</STMTTRN>`,
+        `<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-10.00\n<FITID>row-${index}\n<MEMO>${index === 1000 ? 'Force failure' : 'Example'}\n</STMTTRN>`,
     ).join('');
     const largeFile = Buffer.from(
       `<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST>${rows}</BANKTRANLIST></OFX>`,
@@ -1434,7 +1443,7 @@ describe('atomic statement commit', () => {
       ...request(),
       file: largeFile,
       reviewToken: token(largeFile),
-      decisions: Array.from({ length: 501 }, (_, index) => ({
+      decisions: Array.from({ length: 1001 }, (_, index) => ({
         nativeId: `row-${index}`,
         decision: 'import' as const,
       })),

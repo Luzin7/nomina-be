@@ -37,13 +37,12 @@ import { Injectable } from '@nestjs/common';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { and, count, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
-import { normaliseMerchant } from '@shared/utils/normalise-merchant';
-import { statementRowAlerts } from '@modules/statement-import/recognition/statement-row-alerts';
 import {
   merchantLookupKey,
   merchantLookupKeys,
 } from '@modules/statement-import/recognition/merchant-lookup';
 import { StatementMerchantRepository } from '@modules/statement-import/repositories/statement-merchant.repository';
+import { insertImportedStatementRows } from '@infra/databases/drizzle/repositories/statement-bulk-insert';
 
 type ParsedRow = ReturnType<typeof parseOfxStatement>['rows'][number];
 type SelectedRow = {
@@ -551,43 +550,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         target: schema.statementImportRevisions.workspaceId,
         set: { revision: batchId },
       });
-    for (let index = 0; index < values.length; index += 500) {
-      const chunk = values.slice(index, index + 500);
-      await tx.insert(schema.transactions).values(
-        chunk.map((entry) => ({
-          id: entry.id,
-          workspaceId: request.workspaceId,
-          accountId: request.accountId,
-          categoryId: entry.categoryId,
-          title: entry.row.description,
-          merchantKey: statementRowAlerts(entry.row).length
-            ? null
-            : normaliseMerchant(entry.row.description) || null,
-          amount: Math.abs(entry.row.amountCents),
-          date: entry.date,
-          type:
-            entry.row.amountCents > 0
-              ? TransactionType.INCOME
-              : TransactionType.EXPENSE,
-          status: entry.status,
-          createdBy: request.actorId,
-        })),
-      );
-      await tx.insert(schema.statementImportRows).values(
-        chunk.map((entry) => ({
-          batchId,
-          accountId: request.accountId,
-          rowNumber: entry.rowNumber,
-          date: entry.row.date,
-          amountCents: entry.row.amountCents,
-          description: entry.row.description,
-          categorySource: entry.categorySource,
-          sourceKey: entry.sourceKey,
-          transactionId: entry.id,
-          status: 'committed',
-        })),
-      );
-    }
+    await insertImportedStatementRows({ tx, request, batchId, values });
     for (let index = 0; index < linked.length; index += 500) {
       await tx.insert(schema.statementImportRows).values(
         linked.slice(index, index + 500).map((entry) => ({
