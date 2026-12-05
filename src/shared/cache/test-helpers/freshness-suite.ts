@@ -319,7 +319,7 @@ export function defineFreshnessSuite({
 
     beforeAll(async () => {
       postgres = await startPostgres();
-      valkey = await startValkey();
+      valkey = await startValkey(postgres.db);
       app = await createApplication(postgres.db, valkey.cache);
     });
 

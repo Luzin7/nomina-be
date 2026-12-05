@@ -82,7 +82,7 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
   async create(transaction: Transaction): Promise<void> {
     await this.drizzle.db
       .insert(schema.transactions)
-      .values(TransactionMapper.toDatabase(transaction));
+      .values(TransactionMapper.toNewDatabase(transaction));
   }
 
   async findUniqueById(id: string): Promise<Transaction | null> {
@@ -392,7 +392,7 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
 
     await tx
       .insert(schema.transactions)
-      .values(TransactionMapper.toDatabase(transaction));
+      .values(TransactionMapper.toNewDatabase(transaction));
 
     await this.writeBalanceDeltas(tx, applied.value, {
       transactionId,
@@ -437,7 +437,10 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         });
         await tx
           .update(schema.transactions)
-          .set(TransactionMapper.toDatabase(next))
+          .set({
+            ...TransactionMapper.toDatabase(next),
+            merchantKey: sql`CASE WHEN ${schema.transactions.title} = ${next.title} THEN ${schema.transactions.merchantKey} ELSE NULL END`,
+          })
           .where(eq(schema.transactions.id, next.id));
 
         return next;
@@ -471,6 +474,26 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
           accounts,
           current.revertedBalanceEffects(),
         );
+
+        const releasedRows = await tx
+          .update(schema.statementImportRows)
+          .set({ status: 'released' })
+          .where(eq(schema.statementImportRows.transactionId, current.id))
+          .returning({ batchId: schema.statementImportRows.batchId });
+        if (releasedRows.length) {
+          await tx
+            .update(schema.statementImportBatches)
+            .set({ status: 'modified' })
+            .where(
+              and(
+                eq(schema.statementImportBatches.status, 'committed'),
+                inArray(
+                  schema.statementImportBatches.id,
+                  releasedRows.map((row) => row.batchId),
+                ),
+              ),
+            );
+        }
 
         const rows = await tx
           .delete(schema.transactions)

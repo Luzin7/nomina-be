@@ -281,6 +281,76 @@
       "when": 1796079087119,
       "tag": "0054_recurring_creation_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1796332148181,
+      "tag": "0055_statement_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1796347786527,
+      "tag": "0056_statement_import_cache_pending",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1796387354165,
+      "tag": "0057_statement_cache_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796388070974,
+      "tag": "0058_statement_import_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796392914617,
+      "tag": "0059_statement_source_uniqueness",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796393167607,
+      "tag": "0060_statement_release_rows",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796393439442,
+      "tag": "0061_statement_overlap_lookup",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1796393630450,
+      "tag": "0062_statement_modified_lookup",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796416236113,
+      "tag": "0063_transaction_merchant_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1796417575560,
+      "tag": "0064_statement_category_source",
+      "breakpoints": true
     }
   ]
 }

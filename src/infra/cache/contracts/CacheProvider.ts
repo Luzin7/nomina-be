@@ -25,6 +25,7 @@ export abstract class CacheProvider {
   abstract readCounter(
     key: string,
     initialValue: number,
+    workspaceId?: string,
   ): Promise<number | null>;
 
   abstract incrementCounter(

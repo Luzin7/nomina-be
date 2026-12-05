@@ -21,6 +21,23 @@ describe('readGenerationCounter', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
+  it('bypasses the cache without treating a pending import as a Redis failure', async () => {
+    cache.readCounter.mockResolvedValue(-1);
+    const generation = await readGenerationCounter({
+      cache,
+      route: 'report',
+      counterKey: COUNTER_KEY,
+      workspaceId: 'ws-1',
+    });
+    expect(generation).toBeNull();
+    expect(cache.readCounter).toHaveBeenCalledWith(
+      COUNTER_KEY,
+      expect.any(Number),
+      'ws-1',
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
   it('returns the stored generation without logging', async () => {
     const generation = await readGenerationCounter({
       cache,

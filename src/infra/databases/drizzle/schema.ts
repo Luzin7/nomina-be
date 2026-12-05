@@ -13,6 +13,7 @@ import {
   boolean,
   check,
   date,
+  foreignKey,
   index,
   integer,
   numeric,
@@ -360,6 +361,7 @@ export const transactions = pgTable(
       })
       .notNull(),
     title: text('title').notNull(),
+    merchantKey: text('merchant_key'),
     description: text('description'),
     amount: bigint('amount', { mode: 'number' }).notNull(),
     date: timestamp('date', { withTimezone: true, mode: 'date' }).notNull(),
@@ -394,6 +396,10 @@ export const transactions = pgTable(
     }).$onUpdate(() => new Date()),
   },
   (table) => [
+    index('idx_transactions_workspace_merchant').on(
+      table.workspaceId,
+      table.merchantKey,
+    ),
     index('transactions_workspace_id_status_date_type_idx').on(
       table.workspaceId,
       table.status,
@@ -412,6 +418,140 @@ export const transactions = pgTable(
     uniqueIndex('ux_transactions_recurring_date').on(
       table.recurringId,
       table.date,
+    ),
+  ],
+);
+
+export const statementImportBatches = pgTable(
+  'statement_import_batches',
+  {
+    id: text('id')
+      .primaryKey()
+      .$default(() => crypto.randomUUID()),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    actorId: text('actor_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    fileHash: text('file_hash').notNull(),
+    bank: text('bank').notNull(),
+    status: text('status').notNull().default('preview'),
+    expiresAt: timestamp('expires_at', {
+      withTimezone: true,
+      mode: 'date',
+    }).notNull(),
+    cacheInvalidatedAt: timestamp('cache_invalidated_at', {
+      withTimezone: true,
+      mode: 'date',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique('uq_statement_import_batch_account').on(table.id, table.accountId),
+    uniqueIndex('ux_statement_import_active_file')
+      .on(table.accountId, table.fileHash)
+      .where(sql`${table.status} IN ('preview', 'committed')`),
+    index('idx_statement_import_account_created').on(
+      table.accountId,
+      table.createdAt.desc(),
+    ),
+    index('idx_statement_import_modified_file')
+      .on(table.accountId, table.fileHash)
+      .where(sql`${table.status} = 'modified'`),
+    index('idx_statement_import_pending_cache')
+      .on(table.createdAt)
+      .where(
+        sql`${table.status} = 'committed' AND ${table.cacheInvalidatedAt} IS NULL`,
+      ),
+    check(
+      'chk_statement_import_batch_bank',
+      sql`${table.bank} IN ('inter', 'nubank')`,
+    ),
+    check(
+      'chk_statement_import_batch_status',
+      sql`${table.status} IN ('preview', 'committed', 'cancelled', 'expired', 'rolled_back', 'modified')`,
+    ),
+  ],
+);
+
+export const statementImportRevisions = pgTable('statement_import_revisions', {
+  workspaceId: text('workspace_id')
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  revision: text('revision').notNull(),
+});
+
+export const statementCacheInvalidations = pgTable(
+  'statement_cache_invalidations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('idx_statement_cache_invalidations_workspace_created').on(
+      table.workspaceId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const statementImportRows = pgTable(
+  'statement_import_rows',
+  {
+    id: text('id')
+      .primaryKey()
+      .$default(() => crypto.randomUUID()),
+    batchId: text('batch_id').notNull(),
+    accountId: text('account_id').notNull(),
+    rowNumber: integer('row_number').notNull(),
+    date: date('date', { mode: 'string' }).notNull(),
+    amountCents: bigint('amount_cents', { mode: 'number' }).notNull(),
+    description: text('description').notNull(),
+    categorySource: text('category_source'),
+    sourceKey: text('source_key'),
+    transactionId: text('transaction_id').references(() => transactions.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status').notNull().default('pending'),
+  },
+  (table) => [
+    foreignKey({
+      name: 'fk_statement_import_row_batch_account',
+      columns: [table.batchId, table.accountId],
+      foreignColumns: [
+        statementImportBatches.id,
+        statementImportBatches.accountId,
+      ],
+    }).onDelete('cascade'),
+    uniqueIndex('ux_statement_import_row_number').on(
+      table.batchId,
+      table.rowNumber,
+    ),
+    index('idx_statement_import_rows_transaction').on(table.transactionId),
+    index('idx_statement_import_rows_match')
+      .on(table.accountId, table.date, table.amountCents)
+      .where(sql`${table.status} IN ('committed', 'skipped')`),
+    uniqueIndex('ux_statement_import_active_source')
+      .on(table.accountId, table.sourceKey)
+      .where(
+        sql`${table.status} IN ('committed', 'skipped') AND ${table.sourceKey} IS NOT NULL`,
+      ),
+    check('chk_statement_import_row_number', sql`${table.rowNumber} > 0`),
+    check(
+      'chk_statement_import_category_source',
+      sql`${table.categorySource} IS NULL OR ${table.categorySource} IN ('user_selected', 'merchant_history', 'pending')`,
+    ),
+    check(
+      'chk_statement_import_row_status',
+      sql`${table.status} IN ('pending', 'committed', 'skipped', 'released')`,
     ),
   ],
 );

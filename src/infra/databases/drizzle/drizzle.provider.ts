@@ -2,6 +2,7 @@ import { env } from '@infra/env';
 import { Injectable, Logger, OnModuleDestroy, Provider } from '@nestjs/common';
 import { PostgresJsDatabase, drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
+import { workerData } from 'node:worker_threads';
 import * as schema from './schema';
 
 const bigintSafeReplacer = (_key: string, value: unknown) =>
@@ -22,7 +23,7 @@ export class DrizzleProvider implements OnModuleDestroy {
     }
 
     this.queryClient = postgres(connectionString, {
-      max: 10,
+      max: workerData?.nominaStatementWorker === true ? 1 : 10,
       idle_timeout: 240,
       fetch_types: false,
       connect_timeout: 10,

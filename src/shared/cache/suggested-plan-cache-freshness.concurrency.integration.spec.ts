@@ -190,7 +190,7 @@ describe('suggested plan cache freshness', () => {
 
   beforeAll(async () => {
     postgres = await startPostgres();
-    valkey = await startValkey();
+    valkey = await startValkey(postgres.db);
     app = await createApplication(postgres.db, valkey.cache);
   });
 

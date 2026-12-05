@@ -26,6 +26,7 @@ export const readLedgerGeneration = (
   readGenerationCounter({
     cache,
     route: 'report',
+    workspaceId,
     counterKey: ledgerGenerationKey(workspaceId),
   });
 
@@ -37,6 +38,7 @@ export const readMonthGeneration = (
   readGenerationCounter({
     cache,
     route: 'report',
+    workspaceId,
     counterKey: monthGenerationKey(workspaceId, month),
   });
 
@@ -47,6 +49,7 @@ export const readStructureGeneration = (
   readGenerationCounter({
     cache,
     route: 'report',
+    workspaceId,
     counterKey: structureGenerationKey(workspaceId),
   });
 

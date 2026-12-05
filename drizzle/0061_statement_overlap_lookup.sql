@@ -1,0 +1,1 @@
+CREATE INDEX "idx_statement_import_rows_match" ON "statement_import_rows" USING btree ("account_id","date","amount_cents") WHERE "statement_import_rows"."status" IN ('committed', 'skipped');

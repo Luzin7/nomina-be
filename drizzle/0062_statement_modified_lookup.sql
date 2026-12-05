@@ -1,0 +1,1 @@
+CREATE INDEX "idx_statement_import_modified_file" ON "statement_import_batches" USING btree ("account_id","file_hash") WHERE "statement_import_batches"."status" = 'modified';

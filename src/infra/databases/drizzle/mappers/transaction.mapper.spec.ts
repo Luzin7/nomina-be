@@ -14,6 +14,7 @@ function makeTransactionRow(
     categoryId: 'cat-1',
     destinationAccountId: null,
     title: 'Supermercado',
+    merchantKey: null,
     description: null,
     amount: 5000,
     date: new Date('2026-11-10T12:00:00.000Z'),
@@ -34,6 +35,15 @@ function makeTransactionRow(
 }
 
 describe('TransactionMapper', () => {
+  it('normalises the merchant key for new transactions', () => {
+    const entity = TransactionMapper.toDomain(makeTransactionRow());
+
+    expect(TransactionMapper.toNewDatabase(entity).merchantKey).toBe(
+      'SUPERMERCADO',
+    );
+    expect(TransactionMapper.toDatabase(entity).merchantKey).toBeUndefined();
+  });
+
   it('maps createdBy and createdByName to domain and preserves createdBy to database', () => {
     const entity = TransactionMapper.toDomain({
       ...makeTransactionRow({ createdBy: 'user-1' }),
