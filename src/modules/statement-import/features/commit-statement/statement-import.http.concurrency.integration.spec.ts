@@ -372,4 +372,51 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
       await client`SELECT category_source FROM statement_import_rows WHERE description = 'Cozy Shop'`;
     expect(row.category_source).toBe('merchant_history');
   });
+  it('imports an explicitly chosen investment transfer through the HTTP contract', async () => {
+    const investmentId = 'bb544ad9-2ff1-4c90-b321-100000000099';
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES (${investmentId}, 'ws-http', 'Reserva', 'INVESTMENT', 5000)`;
+    const statement = Buffer.from(
+      file
+        .toString()
+        .replace('-10.00', '-123.45')
+        .replace('Example', 'Aplicação: reserva')
+        .replace('id-1', 'investment-http'),
+    );
+    const preview = await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/preview`)
+      .attach('file', statement, 'statement.ofx')
+      .expect(200);
+    const result = await request(app.getHttpServer())
+      .post(`/statement-import/${accountId}/commit`)
+      .field(
+        'request',
+        JSON.stringify({
+          reviewToken: preview.body.data.reviewToken,
+          balanceMode: 'preserve_current',
+          groups: [],
+          transferGroups: [
+            {
+              rows: [1],
+              investmentAccountId: investmentId,
+              investmentBalanceMode: 'preserve_current',
+              expectedInvestmentBalanceCents: 5000,
+            },
+          ],
+          skippedRows: [],
+        }),
+      )
+      .attach('file', statement, 'statement.ofx')
+      .expect(200);
+    expect(result.body.data).toMatchObject({
+      replayed: false,
+      importedCount: 1,
+    });
+    const [transfer] =
+      await client`SELECT type, account_id, destination_account_id FROM transactions WHERE title = 'Aplicação: reserva'`;
+    expect(transfer).toMatchObject({
+      type: 'TRANSFER',
+      account_id: accountId,
+      destination_account_id: investmentId,
+    });
+  });
 });

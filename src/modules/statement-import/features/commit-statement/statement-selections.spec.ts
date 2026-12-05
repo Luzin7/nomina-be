@@ -49,6 +49,89 @@ describe('statement selections', () => {
     ]);
   });
 
+  it('keeps investment destination and balance choice for each selected group', () => {
+    expect(
+      buildStatementDecisions(rows, {
+        groups: [{ rows: [3], categoryId: 'investment-expense' }],
+        transferGroups: [
+          {
+            rows: [1],
+            investmentAccountId: 'reserve',
+            investmentBalanceMode: 'preserve_current',
+            expectedInvestmentBalanceCents: 5000,
+          },
+          {
+            rows: [2],
+            investmentAccountId: 'broker',
+            investmentBalanceMode: 'apply',
+            expectedInvestmentBalanceCents: 3000,
+          },
+        ],
+        skippedRows: [],
+      }),
+    ).toEqual([
+      {
+        nativeId: 'bank-1',
+        decision: 'transfer',
+        investmentAccountId: 'reserve',
+        investmentBalanceMode: 'preserve_current',
+        expectedInvestmentBalanceCents: 5000,
+      },
+      {
+        nativeId: 'bank-2',
+        decision: 'transfer',
+        investmentAccountId: 'broker',
+        investmentBalanceMode: 'apply',
+        expectedInvestmentBalanceCents: 3000,
+      },
+      {
+        nativeId: 'bank-3',
+        decision: 'import',
+        categoryId: 'investment-expense',
+      },
+    ]);
+  });
+
+  it('rejects inconsistent balance choices for the same investment account', () => {
+    expect(() =>
+      buildStatementDecisions(rows, {
+        groups: [],
+        skippedRows: [3],
+        transferGroups: [
+          {
+            rows: [1],
+            investmentAccountId: 'reserve',
+            investmentBalanceMode: 'preserve_current',
+            expectedInvestmentBalanceCents: 5000,
+          },
+          {
+            rows: [2],
+            investmentAccountId: 'reserve',
+            investmentBalanceMode: 'apply',
+            expectedInvestmentBalanceCents: 5000,
+          },
+        ],
+      }),
+    ).toThrow();
+  });
+
+  it('rejects assigning the same row both expense and transfer', () => {
+    expect(() =>
+      buildStatementDecisions(rows, {
+        groups: [{ rows: [1] }],
+        skippedRows: [2, 3],
+        transferGroups: [
+          {
+            rows: [1],
+            investmentAccountId: 'reserve',
+            investmentBalanceMode: 'apply',
+            expectedInvestmentBalanceCents: 5000,
+          },
+        ],
+      }),
+    ).toThrow();
+  });
+
   it('accepts uncategorized selections', () => {
     expect(
       buildStatementDecisions(rows.slice(0, 1), {

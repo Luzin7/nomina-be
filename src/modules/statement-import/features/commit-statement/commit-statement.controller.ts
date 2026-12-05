@@ -54,6 +54,20 @@ const requestSchema = z
           .strict(),
       )
       .max(1_000),
+    transferGroups: z
+      .array(
+        z
+          .object({
+            rows: rowNumbers.min(1),
+            investmentAccountId: z.string().uuid(),
+            investmentBalanceMode: z.enum(['apply', 'preserve_current']),
+            expectedInvestmentBalanceCents: z.number().int().safe(),
+            confirmedDistinct: z.boolean().optional(),
+          })
+          .strict(),
+      )
+      .max(1_000)
+      .optional(),
     skippedRows: rowNumbers,
     linkedRows: z
       .array(

@@ -1,7 +1,10 @@
 export type StatementDecision = {
   nativeId: string;
-  decision: 'import' | 'skip' | 'link';
+  decision: 'import' | 'skip' | 'link' | 'transfer';
   transactionId?: string;
+  investmentAccountId?: string;
+  investmentBalanceMode?: 'apply' | 'preserve_current';
+  expectedInvestmentBalanceCents?: number;
   categoryId?: string;
   categorySource?: 'user_selected' | 'merchant_history';
   confirmedOrdinary?: boolean;

@@ -14,7 +14,10 @@ import {
   type StatementCommitResult,
   type StatementDecision,
 } from '@modules/statement-import/repositories/statement-commit.repository';
-import { SYSTEM_CATEGORY_LIST } from '@modules/category/constants/system-categories';
+import {
+  SYSTEM_CATEGORY,
+  SYSTEM_CATEGORY_LIST,
+} from '@modules/category/constants/system-categories';
 import {
   applyBalanceMovement,
   type DrizzleTransaction,
@@ -25,6 +28,7 @@ import {
   StatementFutureDateError,
   StatementPaymentReviewError,
   StatementDuplicateRowError,
+  StatementBalanceChangedError,
 } from '@modules/statement-import/errors/statement-commit.error';
 import { parseOfxStatement } from '@modules/statement-import/parsers/ofx-statement';
 import { statementPreviewFingerprint } from '@modules/statement-import/preview/statement-preview-fingerprint';
@@ -58,7 +62,20 @@ type LinkedRow = {
   rowNumber: number;
   transactionId: string;
 };
-type LockedAccount = { balance: number; timezone: string };
+type TransferRow = {
+  row: ParsedRow;
+  rowNumber: number;
+  sourceKey: string;
+  confirmedDistinct: boolean;
+  investmentAccountId: string;
+  investmentBalanceMode: 'apply' | 'preserve_current';
+  expectedInvestmentBalanceCents: number;
+};
+type LockedAccount = {
+  balance: number;
+  timezone: string;
+  investments: Map<string, number>;
+};
 
 function assertReviewedDecision(
   row: ReturnType<typeof groupStatementMatches>[number],
@@ -71,6 +88,16 @@ function assertReviewedDecision(
           candidate.id === decision.transactionId &&
           candidate.status === TransactionStatus.COMPLETED,
       )
+    )
+      throw new StatementRowDecisionError();
+    return;
+  }
+  if (decision?.decision === 'transfer') {
+    if (row.alerts.includes('possible_card_payment'))
+      throw new StatementRowDecisionError();
+    if (
+      (row.match.classification === 'ambiguous') !==
+      (decision.confirmedDistinct === true)
     )
       throw new StatementRowDecisionError();
     return;
@@ -89,7 +116,7 @@ function assertReviewedDecision(
 function selectRows(
   rows: ParsedRow[],
   decisions: StatementDecision[],
-): { selected: SelectedRow[]; linked: LinkedRow[] } {
+): { selected: SelectedRow[]; linked: LinkedRow[]; transfers: TransferRow[] } {
   if (decisions.length !== rows.length) throw new StatementRowDecisionError();
   const byId = new Map(
     decisions.map((decision) => [decision.nativeId, decision]),
@@ -97,6 +124,7 @@ function selectRows(
   if (byId.size !== rows.length) throw new StatementRowDecisionError();
   const selected: SelectedRow[] = [];
   const linked: LinkedRow[] = [];
+  const transfers: TransferRow[] = [];
   const linkedIds = new Set<string>();
   const occurrences = new Map<string, number>();
   rows.forEach((row, index) => {
@@ -104,7 +132,10 @@ function selectRows(
     const occurrence = (occurrences.get(group) ?? 0) + 1;
     occurrences.set(group, occurrence);
     const decision = byId.get(row.nativeId);
-    if (!decision || !['import', 'skip', 'link'].includes(decision.decision))
+    if (
+      !decision ||
+      !['import', 'skip', 'link', 'transfer'].includes(decision.decision)
+    )
       throw new StatementRowDecisionError();
     if (decision.decision === 'skip') return;
     if (decision.decision === 'link') {
@@ -129,6 +160,30 @@ function selectRows(
           : `v1|${group}|${occurrence}`,
       )
       .digest('hex');
+    if (decision.decision === 'transfer') {
+      if (
+        !decision.investmentAccountId ||
+        !['apply', 'preserve_current'].includes(
+          decision.investmentBalanceMode ?? '',
+        ) ||
+        !Number.isSafeInteger(decision.expectedInvestmentBalanceCents) ||
+        row.amountCents === 0
+      )
+        throw new StatementRowDecisionError();
+      transfers.push({
+        row,
+        rowNumber: index + 1,
+        sourceKey,
+        confirmedDistinct: decision.confirmedDistinct === true,
+        investmentAccountId: decision.investmentAccountId,
+        investmentBalanceMode: decision.investmentBalanceMode as
+          | 'apply'
+          | 'preserve_current',
+        expectedInvestmentBalanceCents:
+          decision.expectedInvestmentBalanceCents as number,
+      });
+      return;
+    }
     if (
       decision.categoryId === '' ||
       row.amountCents === 0 ||
@@ -150,8 +205,9 @@ function selectRows(
       confirmedDistinct: decision.confirmedDistinct === true,
     });
   });
-  if (!selected.length && !linked.length) throw new StatementRowDecisionError();
-  return { selected, linked };
+  if (!selected.length && !linked.length && !transfers.length)
+    throw new StatementRowDecisionError();
+  return { selected, linked, transfers };
 }
 
 @Injectable()
@@ -175,13 +231,16 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     )
       throw new StatementRowDecisionError();
     const statement = parseOfxStatement(request.file);
-    const { selected, linked } = selectRows(statement.rows, request.decisions);
+    const { selected, linked, transfers } = selectRows(
+      statement.rows,
+      request.decisions,
+    );
     const fileHash = createHash('sha256').update(request.file).digest('hex');
     return this.drizzle.db.transaction(async (tx) => {
       await tx.execute(sql`set local lock_timeout = '3s'`);
       await tx.execute(sql`set local statement_timeout = '15s'`);
       await this.assertMembership(tx, request);
-      const account = await this.lockAccount(tx, request);
+      const account = await this.lockAccount(tx, request, transfers);
       const existing = await tx
         .select({ id: schema.statementImportBatches.id })
         .from(schema.statementImportBatches)
@@ -209,8 +268,12 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
           linkedCount: counts.linkedCount,
         };
       }
+      this.validateInvestmentBalances(account, transfers);
       await this.verifyPreview(tx, request, account, statement.rows, linked);
-      await this.assertNoOverlappingAmounts(tx, request.accountId, selected);
+      await this.assertNoOverlappingAmounts(tx, request.accountId, [
+        ...selected,
+        ...transfers,
+      ]);
       await this.ensureUnclassifiedCategories(tx, selected);
       await this.validateCategories(tx, request.workspaceId, selected);
       return this.persist(
@@ -221,6 +284,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         fileHash,
         selected,
         linked,
+        transfers,
       );
     });
   }
@@ -228,7 +292,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
   private async assertNoOverlappingAmounts(
     tx: DrizzleTransaction,
     accountId: string,
-    rows: SelectedRow[],
+    rows: Array<Pick<SelectedRow, 'row' | 'sourceKey' | 'confirmedDistinct'>>,
   ): Promise<void> {
     if (!rows.length) return;
     const groups = new Map<string, [string, number, string, boolean]>();
@@ -323,22 +387,51 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
   private async lockAccount(
     tx: DrizzleTransaction,
     request: StatementCommitRequest,
+    transfers: TransferRow[],
   ): Promise<LockedAccount> {
-    const [row] = await tx
+    const ids = [
+      ...new Set([
+        request.accountId,
+        ...transfers.map((item) => item.investmentAccountId),
+      ]),
+    ].sort();
+    const rows = await tx
       .select({
+        id: schema.accounts.id,
         balance: schema.accounts.balance,
         type: schema.accounts.type,
       })
       .from(schema.accounts)
       .where(
         and(
-          eq(schema.accounts.id, request.accountId),
+          inArray(schema.accounts.id, ids),
           eq(schema.accounts.workspaceId, request.workspaceId),
         ),
       )
+      .orderBy(schema.accounts.id)
       .for('update', { of: schema.accounts });
-    if (!row) throw new UnauthorizedError();
-    if (row.type !== AccountType.CHECKING || !Number.isSafeInteger(row.balance))
+    if (rows.length !== ids.length) throw new UnauthorizedError();
+    const checking = rows.find((row) => row.id === request.accountId);
+    if (
+      !checking ||
+      checking.type !== AccountType.CHECKING ||
+      !Number.isSafeInteger(checking.balance)
+    )
+      throw new StatementRowDecisionError();
+    const investments = new Map<string, number>();
+    for (const row of rows) {
+      if (row.id === request.accountId) continue;
+      if (
+        row.type !== AccountType.INVESTMENT ||
+        !Number.isSafeInteger(row.balance) ||
+        row.balance < 0
+      )
+        throw new StatementRowDecisionError();
+      investments.set(row.id, row.balance);
+    }
+    if (
+      transfers.some((item) => item.investmentAccountId === request.accountId)
+    )
       throw new StatementRowDecisionError();
     const [workspace] = await tx
       .select({ timezone: schema.workspaces.timezone })
@@ -346,7 +439,32 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
       .where(eq(schema.workspaces.id, request.workspaceId))
       .for('share');
     if (!workspace) throw new UnauthorizedError();
-    return { balance: row.balance, timezone: workspace.timezone };
+    return {
+      balance: checking.balance,
+      timezone: workspace.timezone,
+      investments,
+    };
+  }
+
+  private validateInvestmentBalances(
+    account: LockedAccount,
+    transfers: TransferRow[],
+  ): void {
+    const choices = new Map<string, string>();
+    for (const item of transfers) {
+      if (
+        account.investments.get(item.investmentAccountId) !==
+        item.expectedInvestmentBalanceCents
+      )
+        throw new StatementBalanceChangedError();
+      const signature = JSON.stringify([
+        item.investmentBalanceMode,
+        item.expectedInvestmentBalanceCents,
+      ]);
+      const prior = choices.get(item.investmentAccountId);
+      if (prior && prior !== signature) throw new StatementRowDecisionError();
+      choices.set(item.investmentAccountId, signature);
+    }
   }
 
   private async verifyPreview(
@@ -492,6 +610,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     fileHash: string,
     selected: SelectedRow[],
     linked: LinkedRow[],
+    transfers: TransferRow[],
   ): Promise<StatementCommitResult> {
     const batchId = randomUUID();
     const today = this.date.format(
@@ -499,7 +618,11 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
       'YYYY-MM-DD',
       account.timezone,
     );
-    if ([...selected, ...linked].some((entry) => entry.row.date > today))
+    if (
+      [...selected, ...linked, ...transfers].some(
+        (entry) => entry.row.date > today,
+      )
+    )
       throw new StatementFutureDateError();
     const dates = new Map<string, Date>();
     const values = selected.map(
@@ -525,10 +648,16 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
       (sum, entry) => sum + BigInt(entry.row.amountCents),
       0n,
     );
+    const transferNet = transfers.reduce(
+      (sum, entry) => sum + BigInt(entry.row.amountCents),
+      0n,
+    );
+    const checkingNet = net + transferNet;
     const next =
-      BigInt(account.balance) + (request.balanceMode === 'apply' ? net : 0n);
+      BigInt(account.balance) +
+      (request.balanceMode === 'apply' ? checkingNet : 0n);
     const max = BigInt(Number.MAX_SAFE_INTEGER);
-    if (next > max || next < -max || net > max || net < -max)
+    if (next > max || next < -max || checkingNet > max || checkingNet < -max)
       throw new StatementRowDecisionError();
     await tx.insert(schema.statementImportBatches).values({
       id: batchId,
@@ -551,6 +680,72 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         set: { revision: batchId },
       });
     await insertImportedStatementRows({ tx, request, batchId, values });
+    const transferValues = transfers.map((entry) => ({
+      ...entry,
+      id: randomUUID(),
+      date:
+        dates.get(entry.row.date) ??
+        this.date.startOfDay(entry.row.date, account.timezone),
+    }));
+    for (let index = 0; index < transferValues.length; index += 500) {
+      const chunk = transferValues.slice(index, index + 500);
+      await tx.insert(schema.transactions).values(
+        chunk.map((entry) => ({
+          id: entry.id,
+          workspaceId: request.workspaceId,
+          accountId:
+            entry.row.amountCents < 0
+              ? request.accountId
+              : entry.investmentAccountId,
+          destinationAccountId:
+            entry.row.amountCents < 0
+              ? entry.investmentAccountId
+              : request.accountId,
+          categoryId: SYSTEM_CATEGORY.TRANSFER.id,
+          title: entry.row.description,
+          amount: Math.abs(entry.row.amountCents),
+          date: entry.date,
+          type: TransactionType.TRANSFER,
+          status: TransactionStatus.COMPLETED,
+          createdBy: request.actorId,
+        })),
+      );
+      await tx.insert(schema.statementImportRows).values(
+        chunk.map((entry) => ({
+          batchId,
+          accountId: request.accountId,
+          rowNumber: entry.rowNumber,
+          date: entry.row.date,
+          amountCents: entry.row.amountCents,
+          description: entry.row.description,
+          sourceKey: entry.sourceKey,
+          transactionId: entry.id,
+          status: 'committed',
+        })),
+      );
+    }
+    const investmentDeltas = new Map<string, bigint>();
+    for (const entry of transfers) {
+      if (entry.investmentBalanceMode !== 'apply') continue;
+      investmentDeltas.set(
+        entry.investmentAccountId,
+        (investmentDeltas.get(entry.investmentAccountId) ?? 0n) -
+          BigInt(entry.row.amountCents),
+      );
+    }
+    for (const [id, delta] of investmentDeltas) {
+      const current = BigInt(account.investments.get(id) ?? 0);
+      if (current + delta < 0n || current + delta > max)
+        throw new StatementRowDecisionError();
+      if (delta !== 0n)
+        await applyBalanceMovement(tx, {
+          accountId: id,
+          delta,
+          cause: BalanceMovementCause.STATEMENT_IMPORT,
+          transactionId: null,
+          actorId: request.actorId,
+        });
+    }
     for (let index = 0; index < linked.length; index += 500) {
       await tx.insert(schema.statementImportRows).values(
         linked.slice(index, index + 500).map((entry) => ({
@@ -566,10 +761,10 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         })),
       );
     }
-    if (request.balanceMode === 'apply' && net !== 0n)
+    if (request.balanceMode === 'apply' && checkingNet !== 0n)
       await applyBalanceMovement(tx, {
         accountId: request.accountId,
-        delta: net,
+        delta: checkingNet,
         cause: BalanceMovementCause.STATEMENT_IMPORT,
         transactionId: null,
         actorId: request.actorId,
@@ -577,7 +772,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
     return {
       batchId,
       replayed: false,
-      importedCount: selected.length,
+      importedCount: selected.length + transfers.length,
       linkedCount: linked.length,
     };
   }

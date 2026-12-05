@@ -9,6 +9,13 @@ export type StatementSelections = {
     confirmedOrdinary?: boolean;
     confirmedDistinct?: boolean;
   }>;
+  transferGroups?: Array<{
+    rows: number[];
+    investmentAccountId: string;
+    investmentBalanceMode: 'apply' | 'preserve_current';
+    expectedInvestmentBalanceCents: number;
+    confirmedDistinct?: boolean;
+  }>;
   skippedRows: number[];
   linkedRows?: Array<{ row: number; transactionId: string }>;
 };
@@ -20,7 +27,7 @@ export function buildStatementDecisions(
   if (
     rows.length === 0 ||
     rows.length > 10_000 ||
-    selection.groups.length > 1_000
+    selection.groups.length + (selection.transferGroups?.length ?? 0) > 1_000
   )
     throw new StatementRowDecisionError();
   const decisions: Array<StatementDecision | undefined> = new Array(
@@ -51,6 +58,30 @@ export function buildStatementDecisions(
           ? { categorySource: group.categorySource }
           : {}),
         ...(group.confirmedOrdinary ? { confirmedOrdinary: true } : {}),
+        ...(group.confirmedDistinct ? { confirmedDistinct: true } : {}),
+      });
+  }
+  const investmentChoices = new Map<string, string>();
+  for (const group of selection.transferGroups ?? []) {
+    if (
+      !group.investmentAccountId ||
+      !Number.isSafeInteger(group.expectedInvestmentBalanceCents) ||
+      !['apply', 'preserve_current'].includes(group.investmentBalanceMode)
+    )
+      throw new StatementRowDecisionError();
+    const signature = JSON.stringify([
+      group.investmentBalanceMode,
+      group.expectedInvestmentBalanceCents,
+    ]);
+    const prior = investmentChoices.get(group.investmentAccountId);
+    if (prior && prior !== signature) throw new StatementRowDecisionError();
+    investmentChoices.set(group.investmentAccountId, signature);
+    for (const number of group.rows)
+      assign(number, {
+        decision: 'transfer',
+        investmentAccountId: group.investmentAccountId,
+        investmentBalanceMode: group.investmentBalanceMode,
+        expectedInvestmentBalanceCents: group.expectedInvestmentBalanceCents,
         ...(group.confirmedDistinct ? { confirmedDistinct: true } : {}),
       });
   }

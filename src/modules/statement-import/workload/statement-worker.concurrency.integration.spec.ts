@@ -425,4 +425,48 @@ describe('statement worker with PostgreSQL', () => {
       await cacheContainer.stop();
     }
   });
+  it('imports and replays an investment transfer through the real worker', async () => {
+    const checkingId = randomUUID();
+    const investmentId = randomUUID();
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES (${checkingId}, ${workspaceId}, 'Corrente', 'CHECKING', 10000), (${investmentId}, ${workspaceId}, 'Reserva', 'INVESTMENT', 5000)`;
+    const investmentFile = Buffer.from(
+      file
+        .toString()
+        .replace('Compra Exemplo', 'Aplicação: reserva')
+        .replace('id-1', 'investment-worker'),
+    );
+    const input = { ...request, accountId: checkingId, file: investmentFile };
+    const preview = (await worker.execute(input)) as {
+      data: { reviewToken: string };
+    };
+    const raw = JSON.stringify({
+      reviewToken: preview.data.reviewToken,
+      balanceMode: 'apply',
+      groups: [],
+      transferGroups: [
+        {
+          rows: [1],
+          investmentAccountId: investmentId,
+          investmentBalanceMode: 'apply',
+          expectedInvestmentBalanceCents: 5000,
+        },
+      ],
+      skippedRows: [],
+    });
+    const first = (await worker.execute({
+      ...input,
+      action: 'commit',
+      raw,
+    })) as { data: { replayed: boolean } };
+    const replay = (await worker.execute({
+      ...input,
+      action: 'commit',
+      raw,
+    })) as { data: { replayed: boolean } };
+    expect(first.data.replayed).toBe(false);
+    expect(replay.data.replayed).toBe(true);
+    const [state] =
+      await client`SELECT (SELECT balance::int FROM accounts WHERE id = ${checkingId}) AS checking, (SELECT balance::int FROM accounts WHERE id = ${investmentId}) AS investment, (SELECT count(*)::int FROM transactions WHERE account_id = ${checkingId} AND destination_account_id = ${investmentId} AND type = 'TRANSFER') AS transfers`;
+    expect(state).toEqual({ checking: 9000, investment: 6000, transfers: 1 });
+  });
 });

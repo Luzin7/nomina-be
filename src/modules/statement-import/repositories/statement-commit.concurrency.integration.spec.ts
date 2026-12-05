@@ -1391,6 +1391,459 @@ describe('atomic statement commit', () => {
     expect(result.replayed).toBe(false);
   });
 
+  it.each([
+    ['apply', 'apply', 9000, 6000],
+    ['apply', 'preserve_current', 9000, 5000],
+    ['preserve_current', 'apply', 10000, 6000],
+    ['preserve_current', 'preserve_current', 10000, 5000],
+  ] as const)(
+    'imports an investment transfer with balance modes %s / %s',
+    async (
+      balanceMode,
+      investmentBalanceMode,
+      checkingBalance,
+      investmentBalance,
+    ) => {
+      await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category) VALUES (${SYSTEM_CATEGORY.TRANSFER.id}, NULL, 'Transfer', 'TRANSFER', true)`;
+      await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 5000)`;
+      const investmentFile = Buffer.from(
+        file.toString().replace('MEMO>Example', 'MEMO>Aplicação: reserva'),
+      );
+      await repository.execute({
+        ...request(),
+        file: investmentFile,
+        reviewToken: token(investmentFile),
+        balanceMode,
+        decisions: [
+          {
+            nativeId: 'id-1',
+            decision: 'transfer',
+            investmentAccountId: 'reserve',
+            investmentBalanceMode,
+            expectedInvestmentBalanceCents: 5000,
+          },
+        ],
+      });
+      const [transfer] =
+        await client`SELECT type, account_id, destination_account_id, category_id FROM transactions`;
+      expect(transfer).toMatchObject({
+        type: 'TRANSFER',
+        account_id: 'account-commit',
+        destination_account_id: 'reserve',
+        category_id: SYSTEM_CATEGORY.TRANSFER.id,
+      });
+      const balances =
+        await client`SELECT id, balance::int FROM accounts ORDER BY id`;
+      expect(balances).toEqual([
+        { id: 'account-commit', balance: checkingBalance },
+        { id: 'reserve', balance: investmentBalance },
+      ]);
+    },
+  );
+
+  it('imports a redemption from investment into the checking account', async () => {
+    await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category) VALUES (${SYSTEM_CATEGORY.TRANSFER.id}, NULL, 'Transfer', 'TRANSFER', true)`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 5000)`;
+    const investmentFile = Buffer.from(
+      file
+        .toString()
+        .replace('TRNAMT>-10.00', 'TRNAMT>10.00')
+        .replace('MEMO>Example', 'MEMO>Resgate: reserva'),
+    );
+    await repository.execute({
+      ...request(),
+      file: investmentFile,
+      reviewToken: token(investmentFile),
+      balanceMode: 'apply',
+      decisions: [
+        {
+          nativeId: 'id-1',
+          decision: 'transfer',
+          investmentAccountId: 'reserve',
+          investmentBalanceMode: 'apply',
+          expectedInvestmentBalanceCents: 5000,
+        },
+      ],
+    });
+    const [transfer] =
+      await client`SELECT type, account_id, destination_account_id FROM transactions`;
+    expect(transfer).toMatchObject({
+      type: 'TRANSFER',
+      account_id: 'reserve',
+      destination_account_id: 'account-commit',
+    });
+    const balances =
+      await client`SELECT id, balance::int FROM accounts ORDER BY id`;
+    expect(balances).toEqual([
+      { id: 'account-commit', balance: 11000 },
+      { id: 'reserve', balance: 4000 },
+    ]);
+  });
+
+  it.each([
+    ['apply', 'apply', 10000, 5000],
+    ['apply', 'preserve_current', 10000, 4000],
+    ['preserve_current', 'apply', 11000, 5000],
+    ['preserve_current', 'preserve_current', 11000, 4000],
+  ] as const)(
+    'reverses an imported investment transfer after balance modes %s / %s',
+    async (
+      balanceMode,
+      investmentBalanceMode,
+      checkingBalance,
+      investmentBalance,
+    ) => {
+      await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category) VALUES (${SYSTEM_CATEGORY.TRANSFER.id}, NULL, 'Transfer', 'TRANSFER', true)`;
+      await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 5000)`;
+      const investmentFile = Buffer.from(
+        file.toString().replace('MEMO>Example', 'MEMO>Aplicação: reserva'),
+      );
+      const input = {
+        ...request(),
+        file: investmentFile,
+        reviewToken: token(investmentFile),
+        balanceMode,
+        decisions: [
+          {
+            nativeId: 'id-1',
+            decision: 'transfer' as const,
+            investmentAccountId: 'reserve',
+            investmentBalanceMode,
+            expectedInvestmentBalanceCents: 5000,
+          },
+        ],
+      };
+      expect((await repository.execute(input)).replayed).toBe(false);
+      expect((await repository.execute(input)).replayed).toBe(true);
+      const [transaction] = await client`SELECT id FROM transactions`;
+      const deleted = await transactionRepository.deleteWithBalanceEffect(
+        transaction.id,
+        { actorId: 'user-commit' },
+      );
+      expect(deleted.isRight()).toBe(true);
+      const balances =
+        await client`SELECT id, balance::int FROM accounts ORDER BY id`;
+      expect(balances).toEqual([
+        { id: 'account-commit', balance: checkingBalance },
+        { id: 'reserve', balance: investmentBalance },
+      ]);
+      const [row] = await client`SELECT status FROM statement_import_rows`;
+      expect(row.status).toBe('released');
+    },
+  );
+
+  it('adjusts both balances when an imported investment transfer is edited', async () => {
+    await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category) VALUES (${SYSTEM_CATEGORY.TRANSFER.id}, NULL, 'Transfer', 'TRANSFER', true)`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 5000)`;
+    const investmentFile = Buffer.from(
+      file.toString().replace('MEMO>Example', 'MEMO>Aplicação: reserva'),
+    );
+    await repository.execute({
+      ...request(),
+      file: investmentFile,
+      reviewToken: token(investmentFile),
+      decisions: [
+        {
+          nativeId: 'id-1',
+          decision: 'transfer',
+          investmentAccountId: 'reserve',
+          investmentBalanceMode: 'preserve_current',
+          expectedInvestmentBalanceCents: 5000,
+        },
+      ],
+    });
+    const [transaction] = await client`SELECT id FROM transactions`;
+    const result = await transactionRepository.updateWithBalanceEffect(
+      transaction.id,
+      (current) =>
+        Transaction.create(
+          {
+            workspaceId: current.workspaceId,
+            accountId: current.accountId,
+            destinationAccountId: current.destinationAccountId,
+            categoryId: current.categoryId,
+            title: current.title,
+            amount: 1500n,
+            date: current.date,
+            type: current.type,
+            status: current.status,
+          },
+          current.id,
+        ),
+      { actorId: 'user-commit' },
+    );
+    expect(result.isRight()).toBe(true);
+    const balances =
+      await client`SELECT id, balance::int FROM accounts ORDER BY id`;
+    expect(balances).toEqual([
+      { id: 'account-commit', balance: 9500 },
+      { id: 'reserve', balance: 5500 },
+    ]);
+  });
+
+  it('allows the user to choose an investment transfer when the bank description is not recognized', async () => {
+    await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category) VALUES (${SYSTEM_CATEGORY.TRANSFER.id}, NULL, 'Transfer', 'TRANSFER', true)`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 5000)`;
+    await repository.execute({
+      ...request(),
+      decisions: [
+        {
+          nativeId: 'id-1',
+          decision: 'transfer',
+          investmentAccountId: 'reserve',
+          investmentBalanceMode: 'preserve_current',
+          expectedInvestmentBalanceCents: 5000,
+        },
+      ],
+    });
+    const [transfer] =
+      await client`SELECT type, destination_account_id FROM transactions`;
+    expect(transfer).toMatchObject({
+      type: 'TRANSFER',
+      destination_account_id: 'reserve',
+    });
+  });
+
+  it('rejects a changed investment balance without creating any transfer', async () => {
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 5100)`;
+    const investmentFile = Buffer.from(
+      file.toString().replace('MEMO>Example', 'MEMO>Aplicação: reserva'),
+    );
+    await expect(
+      repository.execute({
+        ...request(),
+        file: investmentFile,
+        reviewToken: token(investmentFile),
+        decisions: [
+          {
+            nativeId: 'id-1',
+            decision: 'transfer',
+            investmentAccountId: 'reserve',
+            investmentBalanceMode: 'apply',
+            expectedInvestmentBalanceCents: 5000,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementBalanceChangedError' });
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches) AS batches`;
+    expect(state).toEqual({ transactions: 0, batches: 0 });
+  });
+
+  it('rejects an investment account belonging to another workspace', async () => {
+    await client`INSERT INTO workspaces (id, name, time_zone) VALUES ('other', 'Other', 'America/Sao_Paulo')`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'other', 'Reserva', 'INVESTMENT', 5000)`;
+    const investmentFile = Buffer.from(
+      file.toString().replace('MEMO>Example', 'MEMO>Aplicação: reserva'),
+    );
+    await expect(
+      repository.execute({
+        ...request(),
+        file: investmentFile,
+        reviewToken: token(investmentFile),
+        decisions: [
+          {
+            nativeId: 'id-1',
+            decision: 'transfer',
+            investmentAccountId: 'reserve',
+            investmentBalanceMode: 'apply',
+            expectedInvestmentBalanceCents: 5000,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'UnauthorizedError' });
+    const [state] =
+      await client`SELECT count(*)::int AS transactions FROM transactions`;
+    expect(state.transactions).toBe(0);
+  });
+
+  it('rolls back the transfer and both balances when updating the investment account fails', async () => {
+    await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category) VALUES (${SYSTEM_CATEGORY.TRANSFER.id}, NULL, 'Transfer', 'TRANSFER', true)`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 5000)`;
+    await client`CREATE FUNCTION fail_investment_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = 'reserve' THEN RAISE EXCEPTION 'test failure'; END IF; RETURN NEW; END $$`;
+    await client`CREATE TRIGGER fail_investment_update BEFORE UPDATE ON accounts FOR EACH ROW EXECUTE FUNCTION fail_investment_update()`;
+    const investmentFile = Buffer.from(
+      file.toString().replace('MEMO>Example', 'MEMO>Aplicação: reserva'),
+    );
+    try {
+      await expect(
+        repository.execute({
+          ...request(),
+          file: investmentFile,
+          reviewToken: token(investmentFile),
+          balanceMode: 'apply',
+          decisions: [
+            {
+              nativeId: 'id-1',
+              decision: 'transfer',
+              investmentAccountId: 'reserve',
+              investmentBalanceMode: 'apply',
+              expectedInvestmentBalanceCents: 5000,
+            },
+          ],
+        }),
+      ).rejects.toBeDefined();
+      const [state] =
+        await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT count(*)::int FROM statement_import_batches) AS batches, (SELECT balance::int FROM accounts WHERE id = 'account-commit') AS checking, (SELECT balance::int FROM accounts WHERE id = 'reserve') AS investment`;
+      expect(state).toEqual({
+        transactions: 0,
+        batches: 0,
+        checking: 10000,
+        investment: 5000,
+      });
+    } finally {
+      await client`DROP TRIGGER fail_investment_update ON accounts`;
+      await client`DROP FUNCTION fail_investment_update()`;
+    }
+  });
+
+  it('rejects a redemption that would overdraw the investment account', async () => {
+    await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category) VALUES (${SYSTEM_CATEGORY.TRANSFER.id}, NULL, 'Transfer', 'TRANSFER', true)`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 500)`;
+    const investmentFile = Buffer.from(
+      file
+        .toString()
+        .replace('TRNAMT>-10.00', 'TRNAMT>10.00')
+        .replace('MEMO>Example', 'MEMO>Resgate: reserva'),
+    );
+    await expect(
+      repository.execute({
+        ...request(),
+        file: investmentFile,
+        reviewToken: token(investmentFile),
+        balanceMode: 'apply',
+        decisions: [
+          {
+            nativeId: 'id-1',
+            decision: 'transfer',
+            investmentAccountId: 'reserve',
+            investmentBalanceMode: 'apply',
+            expectedInvestmentBalanceCents: 500,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'StatementRowDecisionError' });
+    const [state] =
+      await client`SELECT (SELECT count(*)::int FROM transactions) AS transactions, (SELECT balance::int FROM accounts WHERE id = 'account-commit') AS checking, (SELECT balance::int FROM accounts WHERE id = 'reserve') AS investment`;
+    expect(state).toEqual({
+      transactions: 0,
+      checking: 10000,
+      investment: 500,
+    });
+  });
+
+  it('handles separate investment destinations and an ordinary investment expense in one import', async () => {
+    await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category) VALUES (${SYSTEM_CATEGORY.TRANSFER.id}, NULL, 'Transfer', 'TRANSFER', true)`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 5000), ('broker', 'ws-commit', 'Corretora', 'INVESTMENT', 3000)`;
+    const statementRows = [
+      '<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-10.00\n<FITID>a\n<MEMO>Aplicação: reserva\n</STMTTRN>',
+      '<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-20.00\n<FITID>b\n<MEMO>Aplicação: corretora\n</STMTTRN>',
+      '<STMTTRN><DTPOSTED>20261130\n<TRNAMT>-30.00\n<FITID>c\n<MEMO>Aplicação: bolsa\n</STMTTRN>',
+    ].join('');
+    const investmentFile = Buffer.from(
+      `<OFX><BANKACCTFROM><BANKID>077\n<ACCTTYPE>CHECKING\n</BANKACCTFROM><BANKTRANLIST>${statementRows}</BANKTRANLIST></OFX>`,
+    );
+    const input = {
+      ...request(),
+      file: investmentFile,
+      reviewToken: token(investmentFile),
+      balanceMode: 'apply' as const,
+      decisions: [
+        {
+          nativeId: 'a',
+          decision: 'transfer' as const,
+          investmentAccountId: 'reserve',
+          investmentBalanceMode: 'apply' as const,
+          expectedInvestmentBalanceCents: 5000,
+        },
+        {
+          nativeId: 'b',
+          decision: 'transfer' as const,
+          investmentAccountId: 'broker',
+          investmentBalanceMode: 'apply' as const,
+          expectedInvestmentBalanceCents: 3000,
+        },
+        {
+          nativeId: 'c',
+          decision: 'import' as const,
+          categoryId: 'category-commit',
+          confirmedOrdinary: true,
+        },
+      ],
+    };
+    const results = await Promise.all([
+      repository.execute(input),
+      repository.execute(input),
+    ]);
+    expect(results.map((result) => result.replayed).sort()).toEqual([
+      false,
+      true,
+    ]);
+    const balances =
+      await client`SELECT id, balance::int FROM accounts ORDER BY id`;
+    expect(balances).toEqual([
+      { id: 'account-commit', balance: 4000 },
+      { id: 'broker', balance: 5000 },
+      { id: 'reserve', balance: 6000 },
+    ]);
+    const types =
+      await client`SELECT type, count(*)::int AS total FROM transactions GROUP BY type ORDER BY type`;
+    expect(types).toEqual([
+      { type: 'EXPENSE', total: 1 },
+      { type: 'TRANSFER', total: 2 },
+    ]);
+  });
+
+  it('keeps investment transfers out of expenses and preserves total net worth', async () => {
+    await client`INSERT INTO categories (id, workspace_id, name, type, is_system_category) VALUES (${SYSTEM_CATEGORY.TRANSFER.id}, NULL, 'Transfer', 'TRANSFER', true)`;
+    await client`INSERT INTO accounts (id, workspace_id, name, type, balance) VALUES ('reserve', 'ws-commit', 'Reserva', 'INVESTMENT', 5000)`;
+    const investmentFile = Buffer.from(
+      file.toString().replace('MEMO>Example', 'MEMO>Aplicação: reserva'),
+    );
+    await repository.execute({
+      ...request(),
+      file: investmentFile,
+      reviewToken: token(investmentFile),
+      decisions: [
+        {
+          nativeId: 'id-1',
+          decision: 'transfer',
+          investmentAccountId: 'reserve',
+          investmentBalanceMode: 'preserve_current',
+          expectedInvestmentBalanceCents: 5000,
+        },
+      ],
+    });
+    const report = await evolution.execute({
+      sub: 'user-commit',
+      workspaceId: 'ws-commit',
+      period: '7d',
+    });
+    expect(report.isRight()).toBe(true);
+    if (report.isLeft()) throw report.value;
+    expect(report.value.evolution.at(-1)?.balance).toBe(100);
+    expect(report.value.netWorth.at(-1)?.balance).toBe(150);
+    const totals = await transactionRepository.sumTransactionsByWorkspaceId({
+      workspaceId: 'ws-commit',
+    });
+    expect(totals).toMatchObject({
+      count: 1,
+      incomeCents: 0,
+      expenseCents: 0,
+      transferCents: 1000,
+    });
+    const ledger = await projection.findMonthLedger({
+      workspaceId: 'ws-commit',
+      timezone: 'America/Sao_Paulo',
+      range: {
+        start: new Date('2026-11-01T03:00:00Z'),
+        end: new Date('2026-12-01T02:59:59Z'),
+      },
+      currentMonthStart: new Date('2026-12-01T03:00:00Z'),
+    });
+    expect(ledger.every((entry) => entry.totalExpense === 0)).toBe(true);
+  });
+
   it('requires explicit review of a possible investment transfer', async () => {
     const investmentFile = Buffer.from(
       file.toString().replace('MEMO>Example', 'MEMO>Aplicação: investimento'),
