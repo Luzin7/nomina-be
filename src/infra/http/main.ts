@@ -7,6 +7,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { APP_LOG_LEVELS } from './app-log-levels';
+import { statementGateway } from '@modules/statement-import/workload/statement-gateway';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -50,6 +51,12 @@ async function bootstrap() {
   };
 
   app.enableCors(corsOptions);
+
+  if (
+    env.STATEMENT_PROCESSOR_URL ||
+    (env.NODE_ENV === 'production' && !env.STATEMENT_PROCESSOR_LOCAL)
+  )
+    app.use(statementGateway(env.STATEMENT_PROCESSOR_URL));
 
   const isDev = env.NODE_ENV === 'dev';
 

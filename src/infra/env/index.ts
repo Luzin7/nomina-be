@@ -47,6 +47,8 @@ export const envSchema = z.object({
   NOMINA_INTERNAL_KEYS: internalKeyList,
   GIT_SHA: z.string().optional(),
   APP_VERSION: z.string().optional(),
+  STATEMENT_PROCESSOR_URL: z.string().url().optional(),
+  STATEMENT_PROCESSOR_LOCAL: booleanFlag,
 
   REDIS_ENABLED: booleanFlag,
   REDIS_URL: z.string().url().optional(),
