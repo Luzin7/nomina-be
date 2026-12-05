@@ -2,16 +2,28 @@ import { BadRequestException } from '@nestjs/common';
 import { right } from '@shared/core/errors/Either';
 import { PreviewStatementController } from './preview-statement.controller';
 import { PreviewStatementService } from './preview-statement.service';
+import { StatementWorker } from '@modules/statement-import/workload/statement-worker';
 
 describe('preview statement controller', () => {
   const service = {
     execute: jest.fn(),
   } as unknown as jest.Mocked<PreviewStatementService>;
-  const controller = new PreviewStatementController(service);
+  const worker = {
+    execute: jest.fn((request) =>
+      controller.executeLocally(
+        request.user,
+        { accountId: request.accountId },
+        { buffer: Buffer.from(request.file) },
+      ),
+    ),
+  } as unknown as StatementWorker;
+  const controller = new PreviewStatementController(service, worker);
   const user = { workspaceId: 'workspace-1', sub: 'user-1' } as never;
   const params = { accountId: 'account-1' };
 
-  beforeEach(() => jest.resetAllMocks());
+  beforeEach(() => {
+    service.execute.mockReset();
+  });
 
   it('passes the authenticated workspace and file to the service', async () => {
     const file = { buffer: Buffer.from('example') };

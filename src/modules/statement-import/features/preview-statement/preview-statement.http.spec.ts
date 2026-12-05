@@ -1,3 +1,9 @@
+import {
+  StatementWorker,
+  type StatementWorkerRequest,
+} from '@modules/statement-import/workload/statement-worker';
+import { StatementAdmission } from '@modules/statement-import/workload/statement-admission';
+import { StatementAdmissionGuard } from '@modules/statement-import/workload/statement-admission.guard';
 import { UserRole } from '@constants/enums';
 import { INestApplication } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -18,14 +24,32 @@ const PREVIEW = {
 
 describe('preview statement HTTP', () => {
   let app: INestApplication;
+  let controller: PreviewStatementController;
   let role: UserRole = UserRole.USER;
   const service = { execute: jest.fn() };
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       controllers: [PreviewStatementController],
-      providers: [{ provide: PreviewStatementService, useValue: service }],
+      providers: [
+        StatementAdmission,
+        StatementAdmissionGuard,
+        {
+          provide: StatementWorker,
+          useValue: {
+            whenIdle: () => Promise.resolve(),
+            execute: (job: StatementWorkerRequest) =>
+              controller.executeLocally(
+                job.user,
+                { accountId: job.accountId },
+                { buffer: Buffer.from(job.file) },
+              ),
+          },
+        },
+        { provide: PreviewStatementService, useValue: service },
+      ],
     }).compile();
+    controller = moduleRef.get(PreviewStatementController);
     app = moduleRef.createNestApplication();
     app.use((req: Request, _res: Response, next: NextFunction) => {
       Object.assign(req, {
@@ -72,6 +96,30 @@ describe('preview statement HTTP', () => {
       .attach('file', Buffer.alloc(10 * 1024 * 1024 + 1), 'example.ofx')
       .expect(413);
     expect(service.execute).not.toHaveBeenCalled();
+  });
+
+  it('rejects excess work before buffering an oversized upload', async () => {
+    const admission = app.get(StatementAdmission);
+    const active = await admission.acquire();
+    const waiting = [
+      admission.acquire(),
+      admission.acquire(),
+      admission.acquire(),
+    ];
+    try {
+      const result = await request(app.getHttpServer())
+        .post(`/statement-import/${ACCOUNT_ID}/preview`)
+        .attach('file', Buffer.alloc(10 * 1024 * 1024 + 1), 'example.ofx')
+        .expect(503);
+      expect(result.body.code).toBe('STATEMENT_IMPORT_BUSY');
+      expect(service.execute).not.toHaveBeenCalled();
+    } finally {
+      active.release();
+      for (const pending of waiting) {
+        const lease = await pending;
+        lease.release();
+      }
+    }
   });
 
   it('rejects an invalid account id', async () => {

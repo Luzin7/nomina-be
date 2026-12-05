@@ -6,6 +6,9 @@ import { DrizzleStatementCommitRepository } from '@infra/databases/drizzle/repos
 import { DrizzleStatementCacheInvalidationRepository } from '@infra/databases/drizzle/repositories/statement-cache-invalidation.repository';
 import { WorkspaceModule } from '@modules/workspace/Workspace.module';
 import { Module } from '@nestjs/common';
+import { StatementAdmission } from './workload/statement-admission';
+import { StatementAdmissionGuard } from './workload/statement-admission.guard';
+import { StatementWorker } from './workload/statement-worker';
 import { DateModule } from '@providers/date/Date.module';
 import { PreviewStatementController } from './features/preview-statement/preview-statement.controller';
 import { PreviewStatementService } from './features/preview-statement/preview-statement.service';
@@ -31,6 +34,9 @@ import { GetStatementRevisionController } from './features/get-statement-revisio
     GetStatementRevisionController,
   ],
   providers: [
+    StatementAdmission,
+    StatementAdmissionGuard,
+    { provide: StatementWorker, useFactory: () => new StatementWorker() },
     PreviewStatementService,
     {
       provide: StatementMerchantRepository,

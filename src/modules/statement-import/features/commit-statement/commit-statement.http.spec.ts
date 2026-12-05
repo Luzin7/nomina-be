@@ -1,3 +1,9 @@
+import {
+  StatementWorker,
+  type StatementWorkerRequest,
+} from '@modules/statement-import/workload/statement-worker';
+import { StatementAdmission } from '@modules/statement-import/workload/statement-admission';
+import { StatementAdmissionGuard } from '@modules/statement-import/workload/statement-admission.guard';
 import { UserRole } from '@constants/enums';
 import { INestApplication } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -22,14 +28,33 @@ const payload = {
 
 describe('commit statement HTTP', () => {
   let app: INestApplication;
+  let controller: CommitStatementController;
   let role = UserRole.USER;
   const service = { execute: jest.fn() };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
       controllers: [CommitStatementController],
-      providers: [{ provide: CommitStatementService, useValue: service }],
+      providers: [
+        StatementAdmission,
+        StatementAdmissionGuard,
+        {
+          provide: StatementWorker,
+          useValue: {
+            whenIdle: () => Promise.resolve(),
+            execute: (job: StatementWorkerRequest) =>
+              controller.executeLocally(
+                job.user,
+                { accountId: job.accountId },
+                job.raw,
+                { buffer: Buffer.from(job.file) },
+              ),
+          },
+        },
+        { provide: CommitStatementService, useValue: service },
+      ],
     }).compile();
+    controller = module.get(CommitStatementController);
     app = module.createNestApplication();
     app.use((req: Request, _res: Response, next: NextFunction) => {
       Object.assign(req, {

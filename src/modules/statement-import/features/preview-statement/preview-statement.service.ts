@@ -27,7 +27,7 @@ type PreviewRequest = {
   file: Uint8Array;
 };
 type ParsedStatement = ReturnType<typeof parseOfxStatement>;
-type PreviewResponse = Omit<ParsedStatement, 'rows'> & {
+export type PreviewResponse = Omit<ParsedStatement, 'rows'> & {
   rows: Array<
     ReturnType<typeof groupStatementMatches>[number] & {
       suggestedCategoryId?: string;

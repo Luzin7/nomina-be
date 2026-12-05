@@ -1,3 +1,9 @@
+import {
+  StatementWorker,
+  type StatementWorkerRequest,
+} from '@modules/statement-import/workload/statement-worker';
+import { StatementAdmission } from '@modules/statement-import/workload/statement-admission';
+import { StatementAdmissionGuard } from '@modules/statement-import/workload/statement-admission.guard';
 import { UserRole } from '@constants/enums';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
@@ -50,6 +56,8 @@ const file = Buffer.from(
 
 describe('statement preview and confirmation HTTP with PostgreSQL', () => {
   let app: INestApplication;
+  let previewController: PreviewStatementController;
+  let commitController: CommitStatementController;
   let container: StartedPostgreSqlContainer;
   let client: postgres.Sql;
 
@@ -78,6 +86,27 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
         GetStatementRevisionController,
       ],
       providers: [
+        StatementAdmission,
+        StatementAdmissionGuard,
+        {
+          provide: StatementWorker,
+          useValue: {
+            whenIdle: () => Promise.resolve(),
+            execute: (job: StatementWorkerRequest) =>
+              job.action === 'preview'
+                ? previewController.executeLocally(
+                    job.user,
+                    { accountId: job.accountId },
+                    { buffer: Buffer.from(job.file) },
+                  )
+                : commitController.executeLocally(
+                    job.user,
+                    { accountId: job.accountId },
+                    job.raw,
+                    { buffer: Buffer.from(job.file) },
+                  ),
+          },
+        },
         PreviewStatementService,
         CommitStatementService,
         StatementPreviewTokenService,
@@ -135,6 +164,8 @@ describe('statement preview and confirmation HTTP with PostgreSQL', () => {
         },
       ],
     }).compile();
+    previewController = module.get(PreviewStatementController);
+    commitController = module.get(CommitStatementController);
     app = module.createNestApplication();
     app.use((req: Request, _res: Response, next: NextFunction) => {
       Object.assign(req, {

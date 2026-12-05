@@ -11,7 +11,7 @@ import { reportThrottled } from '@shared/cache/report-throttle';
 import { DomainError } from '@shared/core/errors/DomainError';
 import { Either, left, right } from '@shared/core/errors/Either';
 
-type Response = StatementCommitResult & {
+export type StatementCommitResponse = StatementCommitResult & {
   cacheStatus: 'clean' | 'pending' | 'disabled';
 };
 
@@ -24,10 +24,17 @@ export class CommitStatementService {
 
   async execute(
     request: StatementCommitRequest,
-  ): Promise<Either<Error, Response>> {
-    let committed: StatementCommitResult;
+  ): Promise<Either<Error, StatementCommitResponse>> {
+    const result = await this.persist(request);
+    if (result.isLeft()) return left(result.value);
+    return right(await this.complete(request.workspaceId, result.value));
+  }
+
+  async persist(
+    request: StatementCommitRequest,
+  ): Promise<Either<Error, StatementCommitResult>> {
     try {
-      committed = await this.repository.execute(request);
+      return right(await this.repository.execute(request));
     } catch (error) {
       if (error instanceof DomainError) return left(error);
       const failure = new StatementCommitUnavailableError();
@@ -39,16 +46,22 @@ export class CommitStatementService {
       });
       return left(failure);
     }
+  }
+
+  async complete(
+    workspaceId: string,
+    committed: StatementCommitResult,
+  ): Promise<StatementCommitResponse> {
     try {
-      const cache = await this.invalidation.execute(request.workspaceId);
-      return right({ ...committed, cacheStatus: cache.status });
+      const cache = await this.invalidation.execute(workspaceId);
+      return { ...committed, cacheStatus: cache.status };
     } catch {
       reportThrottled(
         'statement-import:cache',
         new StatementCacheInvalidationError(),
-        { extra: { workspaceId: request.workspaceId } },
+        { extra: { workspaceId } },
       );
-      return right({ ...committed, cacheStatus: 'pending' });
+      return { ...committed, cacheStatus: 'pending' };
     }
   }
 }

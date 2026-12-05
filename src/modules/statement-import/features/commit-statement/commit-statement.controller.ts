@@ -14,6 +14,7 @@ import {
   Post,
   UploadedFile,
   UseInterceptors,
+  UseGuards,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
@@ -23,6 +24,12 @@ import { type TokenPayloadSchema } from '@providers/auth/strategys/jwtStrategy';
 import { DomainError } from '@shared/core/errors/DomainError';
 import { z } from 'zod';
 import { CommitStatementService } from './commit-statement.service';
+import { StatementWorker } from '@modules/statement-import/workload/statement-worker';
+import { StatementAdmissionGuard } from '@modules/statement-import/workload/statement-admission.guard';
+import {
+  type StatementCommitRequest,
+  type StatementCommitResult,
+} from '@modules/statement-import/repositories/statement-commit.repository';
 import { buildStatementDecisions } from './statement-selections';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -77,14 +84,43 @@ function parseRequest(value: unknown): z.infer<typeof requestSchema> {
   return result.data;
 }
 
+function buildCommitRequest({
+  user,
+  accountId,
+  raw,
+  file,
+}: {
+  user: TokenPayloadSchema;
+  accountId: string;
+  raw: unknown;
+  file: { buffer: Buffer } | undefined;
+}): StatementCommitRequest {
+  if (!file?.buffer) throw new BadRequestException('Escolha um arquivo OFX.');
+  const payload = parseRequest(raw);
+  const statement = parseOfxStatement(file.buffer);
+  return {
+    workspaceId: user.workspaceId,
+    actorId: user.sub,
+    accountId,
+    file: file.buffer,
+    reviewToken: payload.reviewToken,
+    balanceMode: payload.balanceMode,
+    decisions: buildStatementDecisions(statement.rows, payload),
+  };
+}
+
 @ApiTags('Statement import')
 @Controller('statement-import')
 @Roles(UserRole.OWNER, UserRole.ADMIN, UserRole.USER)
 export class CommitStatementController {
-  constructor(private readonly service: CommitStatementService) {}
+  constructor(
+    private readonly service: CommitStatementService,
+    private readonly worker: StatementWorker,
+  ) {}
 
   @Post(':accountId/commit')
   @HttpCode(200)
+  @UseGuards(StatementAdmissionGuard)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: {
@@ -103,24 +139,52 @@ export class CommitStatementController {
     @UploadedFile() file: { buffer: Buffer } | undefined,
   ) {
     if (!file?.buffer) throw new BadRequestException('Escolha um arquivo OFX.');
-    const payload = parseRequest(raw);
+    return (await this.worker.execute({
+      action: 'commit',
+      user,
+      accountId,
+      raw,
+      file: file.buffer,
+    })) as Awaited<ReturnType<CommitStatementController['executeLocally']>>;
+  }
+
+  async executeLocally(
+    user: TokenPayloadSchema,
+    { accountId }: FindAccountRequest,
+    raw: unknown,
+    file: { buffer: Buffer } | undefined,
+  ) {
     try {
-      const statement = parseOfxStatement(file.buffer);
-      const decisions = buildStatementDecisions(statement.rows, payload);
-      const result = await this.service.execute({
-        workspaceId: user.workspaceId,
-        actorId: user.sub,
-        accountId,
-        file: file.buffer,
-        reviewToken: payload.reviewToken,
-        balanceMode: payload.balanceMode,
-        decisions,
-      });
+      const result = await this.service.execute(
+        buildCommitRequest({ user, accountId, raw, file }),
+      );
       if (result.isLeft()) return ErrorPresenter.toHTTP(result.value);
       return { data: result.value };
     } catch (error) {
       if (error instanceof DomainError) return ErrorPresenter.toHTTP(error);
       throw error;
     }
+  }
+
+  async persistLocally(
+    user: TokenPayloadSchema,
+    { accountId }: FindAccountRequest,
+    raw: unknown,
+    file: { buffer: Buffer } | undefined,
+  ): Promise<{ data: StatementCommitResult }> {
+    try {
+      const result = await this.service.persist(
+        buildCommitRequest({ user, accountId, raw, file }),
+      );
+      if (result.isLeft()) return ErrorPresenter.toHTTP(result.value);
+      return { data: result.value };
+    } catch (error) {
+      if (error instanceof DomainError) return ErrorPresenter.toHTTP(error);
+      throw error;
+    }
+  }
+
+  async completeLocally(workspaceId: string, result: StatementCommitResult) {
+    return { data: await this.service.complete(workspaceId, result) };
   }
 }
