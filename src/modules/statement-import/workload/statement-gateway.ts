@@ -2,12 +2,19 @@ import type { NextFunction, Request, Response } from 'express';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { Logger } from '@nestjs/common';
+import { reportThrottled } from '@shared/cache/report-throttle';
 
 const TIMEOUT_MS = 30_000;
 const ROUTE = /^\/api\/v1\/statement-import\/[A-Za-z0-9-]+\/(preview|commit)$/;
 const logger = new Logger('StatementGateway');
 
 class InvalidStatementGatewayConfigurationError extends Error {}
+class StatementGatewayUnavailableError extends Error {
+  constructor() {
+    super('Statement processor is unavailable');
+    this.name = 'StatementGatewayUnavailableError';
+  }
+}
 
 export function statementGateway(target?: string, timeoutMs = TIMEOUT_MS) {
   const url = target ? new URL(target) : null;
@@ -63,7 +70,13 @@ export function statementGateway(target?: string, timeoutMs = TIMEOUT_MS) {
     );
     upstream.on('timeout', () => upstream.destroy());
     upstream.on('error', () => {
+      if (req.aborted || res.destroyed) return;
       logger.error('statement processor unavailable');
+      reportThrottled(
+        'statement-import:gateway',
+        new StatementGatewayUnavailableError(),
+        { extra: { reason: 'transport' } },
+      );
       if (res.headersSent) return res.destroy();
       res.status(503).json({
         message: 'Não foi possível processar o extrato. Tente novamente.',

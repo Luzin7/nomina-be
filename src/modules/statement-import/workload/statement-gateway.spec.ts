@@ -2,6 +2,11 @@ import express from 'express';
 import { createServer, request as httpRequest, Server } from 'node:http';
 import request from 'supertest';
 import { statementGateway } from './statement-gateway';
+import { reportThrottled } from '@shared/cache/report-throttle';
+
+jest.mock('@shared/cache/report-throttle', () => ({
+  reportThrottled: jest.fn(),
+}));
 
 describe('statement gateway', () => {
   let upstream: Server;
@@ -131,6 +136,11 @@ describe('statement gateway', () => {
     expect(
       (await request(app).post('/api/v1/statement-import/abc/commit')).status,
     ).toBe(503);
+    expect(reportThrottled).toHaveBeenCalledWith(
+      'statement-import:gateway',
+      expect.any(Error),
+      expect.any(Object),
+    );
   });
 
   it('rejects unsafe processor URLs', () => {
