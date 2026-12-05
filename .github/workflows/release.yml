@@ -194,7 +194,7 @@ jobs:
         run: |
           set -euo pipefail
           image_url=$(jq -rn --arg image "$IMAGE" '$image | @uri')
-          curl -fsS --max-time 30 --retry 2 -X POST "${RENDER_DEPLOY_HOOK_URL}&imgURL=${image_url}" > /dev/null
+          curl -fsS --max-time 30 -X POST "${RENDER_DEPLOY_HOOK_URL}&imgURL=${image_url}" > /dev/null
           echo "Deploy disparado no Render: $IMAGE"
 
       - name: Verify new image is live

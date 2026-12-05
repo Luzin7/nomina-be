@@ -394,7 +394,7 @@ export class DrizzleStatementCommitRepository extends StatementCommitRepository 
         request.accountId,
         ...transfers.map((item) => item.investmentAccountId),
       ]),
-    ].sort();
+    ];
     const rows = await tx
       .select({
         id: schema.accounts.id,
