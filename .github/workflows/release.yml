@@ -91,21 +91,23 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./node_modules/.bin/semantic-release
 
-      - name: Notify when there is no release
-        if: steps.release.outputs.version == ''
+      - name: Resolve release or recovery version
+        id: version
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
-          released_in=""
-          for t in $(git tag --list 'v*' --contains "$GITHUB_SHA"); do
-            c=$(git rev-list -n1 "$t")
-            if [ "$c" = "$GITHUB_SHA" ] || [ "$(git rev-parse "$c^1" 2>/dev/null)" = "$GITHUB_SHA" ]; then
-              released_in="$t"; break
-            fi
-          done
-          if [ -n "$released_in" ]; then
-            echo "::error::$GITHUB_SHA já saiu em $released_in; re-run não migra nem publica. Corrija com um commit fix: na main."
-            exit 1
+          set -euo pipefail
+          if [ -z "$RELEASE_VERSION" ] && [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            timeout 30s git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
           fi
-          echo "::notice::Sem release: nada migrado, nada publicado"
+          version=$(bash scripts/resolve-release-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ -z "$RELEASE_VERSION" ] && [ -n "$version" ]; then
+            echo "recovery=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -z "$version" ]; then
+            echo '::notice::Sem release: nada migrado, nada publicado'
+          fi
 
       - name: Compute lowercase image name
         id: image
@@ -123,31 +125,72 @@ jobs:
 
       - name: Build and push Docker image
         id: build
-        if: steps.release.outputs.version != ''
+        if: steps.version.outputs.version != '' && steps.version.outputs.recovery != 'true'
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
           context: .
           push: true
           tags: |
-            ${{ steps.image.outputs.name }}:v${{ steps.release.outputs.version }}
+            ${{ steps.image.outputs.name }}:v${{ steps.version.outputs.version }}
             ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
           build-args: |
             GIT_SHA=${{ github.sha }}
-            APP_VERSION=${{ steps.release.outputs.version }}
+            APP_VERSION=${{ steps.version.outputs.version }}
+
+      - name: Resolve existing recovery image
+        id: recovery-image
+        if: steps.version.outputs.recovery == 'true'
+        env:
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          digest=$(bash scripts/recover-image-digest.sh)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Select image digest
+        id: digest
+        if: steps.version.outputs.version != ''
+        env:
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+          RECOVERED_DIGEST: ${{ steps.recovery-image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          digest="${BUILT_DIGEST:-$RECOVERED_DIGEST}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Recheck recovery before migration
+        if: steps.version.outputs.recovery == 'true'
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          timeout 30s git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          test "$(bash scripts/resolve-release-version.sh)" = "$EXPECTED_VERSION"
 
       - name: Run database migrations
-        if: steps.release.outputs.version != ''
+        if: steps.version.outputs.version != ''
         timeout-minutes: 10
         run: npx --no-install drizzle-kit migrate
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           ALLOW_PROD_MIGRATE: '1'
 
+      - name: Recheck recovery before deploy
+        if: steps.version.outputs.recovery == 'true'
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          timeout 30s git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          test "$(bash scripts/resolve-release-version.sh)" = "$EXPECTED_VERSION"
+
       - name: Deploy image to Render
-        if: steps.release.outputs.version != ''
+        if: steps.version.outputs.version != ''
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.digest.outputs.digest }}
         run: |
           set -euo pipefail
           image_url=$(jq -rn --arg image "$IMAGE" '$image | @uri')
@@ -155,7 +198,7 @@ jobs:
           echo "Deploy disparado no Render: $IMAGE"
 
       - name: Verify new image is live
-        if: steps.release.outputs.version != ''
+        if: steps.version.outputs.version != ''
         timeout-minutes: 12
         env:
           HEALTH_URL: ${{ env.PRODUCTION_HEALTH_URL }}
@@ -181,11 +224,11 @@ jobs:
           exit 1
 
       - name: Promote image to latest
-        if: steps.release.outputs.version != ''
-        run: docker buildx imagetools create --tag "${{ steps.image.outputs.name }}:latest" "${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}"
+        if: steps.version.outputs.version != ''
+        run: docker buildx imagetools create --tag "${{ steps.image.outputs.name }}:latest" "${{ steps.image.outputs.name }}@${{ steps.digest.outputs.digest }}"
 
       - name: Label release pull request
-        if: steps.release.outputs.version != ''
+        if: steps.version.outputs.version != ''
         timeout-minutes: 2
         continue-on-error: true
         env:
