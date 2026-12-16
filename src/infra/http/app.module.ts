@@ -20,6 +20,7 @@ import { CryptographyModule } from '@providers/cryptography/Cryptography.module'
 import { DateModule } from '@providers/date/Date.module';
 import { SentryGlobalFilter, SentryModule } from '@sentry/nestjs/setup'; // <--- IMPORTAÇÃO ADICIONADA
 import { RedisModule } from '../cache/Redis.module';
+import { RedisService } from '../cache/redis/RedisService';
 import { DatabaseModule } from '../databases/Database.module';
 import { env } from '@infra/env';
 import { AllExceptionsFilter } from './filters/AllExceptions.filter';
@@ -27,18 +28,24 @@ import { HealthController } from './healthCheck.controller';
 import { LoggingInterceptor } from './interceptors/Logging.interceptor';
 import { APP_GUARDS } from './throttling/AppThrottler.guard';
 import { buildRateLimitOptions } from './throttling/rate-limit.options';
+import { RedisThrottlerStorage } from './throttling/redis-throttler.storage';
 
 @Module({
   imports: [
     PushModule,
     ConfigModule.forRoot({ isGlobal: true }),
     SentryModule.forRoot(),
-    ThrottlerModule.forRoot(
-      buildRateLimitOptions({
-        enforce: env.NODE_ENV === 'production',
-        internalKeys: env.NOMINA_INTERNAL_KEYS,
+    ThrottlerModule.forRootAsync({
+      imports: [RedisModule],
+      inject: [RedisService],
+      useFactory: (redis: RedisService) => ({
+        ...buildRateLimitOptions({
+          enforce: env.NODE_ENV === 'production',
+          internalKeys: env.NOMINA_INTERNAL_KEYS,
+        }),
+        storage: new RedisThrottlerStorage(redis),
       }),
-    ),
+    }),
     DatabaseModule,
     RedisModule,
     AuthModule,

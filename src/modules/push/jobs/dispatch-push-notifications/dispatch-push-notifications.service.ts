@@ -124,20 +124,68 @@ export class DispatchPushNotificationsService {
     deadline: number;
     summary: Summary;
   }): Promise<number> {
-    let processedInPage = 0;
+    if (Date.now() + 8000 >= deadline) return 0;
+
+    const now = new Date();
+    const pageContext = await this.loadPageContext(fresh, now);
+    const completedUserIds: string[] = [];
+
     for (const preference of fresh) {
       if (Date.now() + 8000 >= deadline) break;
-      const completed = await this.processAndRotate(
+      const completed = await this.processUser({
         preference,
+        pageContext,
+        now,
         deadline,
         summary,
-      );
+      });
       if (!completed) break;
       seen.add(preference.userId);
-      processedInPage++;
+      completedUserIds.push(preference.userId);
       summary.evaluatedCount++;
     }
-    return processedInPage;
+
+    await this.rotateWatermarks(completedUserIds, summary);
+    return completedUserIds.length;
+  }
+
+  private async loadPageContext(
+    fresh: DispatchPreference[],
+    now: Date,
+  ): Promise<{
+    activePairs: Set<string>;
+    activities: Map<string, Date>;
+    sentCounts: Map<string, number>;
+    devicesByUser: Map<string, DispatchDevice[]>;
+  }> {
+    const userIds = fresh.map((item) => item.userId);
+    const workspaceIds = [...new Set(fresh.map((item) => item.workspaceId))];
+    const since = new Date(now.getTime() - 7 * 86400000);
+
+    const [activePairs, activities, sentCounts, devicesByUser] =
+      await Promise.all([
+        this.repository.activeMany(
+          fresh.map(({ userId, workspaceId }) => ({ userId, workspaceId })),
+        ),
+        this.repository.activitiesMany(workspaceIds),
+        this.deliveries.countSentMany(userIds, since),
+        this.repository.devicesMany(userIds),
+      ]);
+
+    return { activePairs, activities, sentCounts, devicesByUser };
+  }
+
+  private async rotateWatermarks(
+    userIds: string[],
+    summary: Summary,
+  ): Promise<void> {
+    if (userIds.length === 0) return;
+    try {
+      await this.repository.watermarkMany(userIds, new Date());
+    } catch (error) {
+      this.logFailure('watermark', error);
+      summary.failedCount += userIds.length;
+    }
   }
 
   private resolveOutcome(summary: Summary): Summary['outcome'] {
@@ -147,58 +195,80 @@ export class DispatchPushNotificationsService {
     return 'nothing-due';
   }
 
-  private async processAndRotate(
-    preference: DispatchPreference,
-    deadline: number,
-    summary: Summary,
-  ): Promise<boolean> {
+  private async processUser({
+    preference,
+    pageContext,
+    now,
+    deadline,
+    summary,
+  }: {
+    preference: DispatchPreference;
+    pageContext: {
+      activePairs: Set<string>;
+      activities: Map<string, Date>;
+      sentCounts: Map<string, number>;
+      devicesByUser: Map<string, DispatchDevice[]>;
+    };
+    now: Date;
+    deadline: number;
+    summary: Summary;
+  }): Promise<boolean> {
     try {
-      if (!(await this.process(preference, deadline, summary))) return false;
+      return await this.process({
+        preference,
+        pageContext,
+        now,
+        deadline,
+        summary,
+      });
     } catch (error) {
       this.logFailure('process-preference', error);
       summary.failedCount++;
+      return true;
     }
-    try {
-      await this.repository.watermark(preference.userId, new Date());
-    } catch (error) {
-      this.logFailure('watermark', error);
-      summary.failedCount++;
-    }
-    return true;
   }
 
-  private async process(
-    preference: DispatchPreference,
-    deadline: number,
-    summary: Summary,
-  ) {
+  private async process({
+    preference,
+    pageContext,
+    now,
+    deadline,
+    summary,
+  }: {
+    preference: DispatchPreference;
+    pageContext: {
+      activePairs: Set<string>;
+      activities: Map<string, Date>;
+      sentCounts: Map<string, number>;
+      devicesByUser: Map<string, DispatchDevice[]>;
+    };
+    now: Date;
+    deadline: number;
+    summary: Summary;
+  }): Promise<boolean> {
     const { userId, workspaceId } = preference;
-    if (!(await this.repository.active(userId, workspaceId))) {
+    if (!pageContext.activePairs.has(`${userId}:${workspaceId}`)) {
       await this.repository.disable(userId);
       return true;
     }
-    const now = new Date();
-    const [lastActivity, sentLastSevenDays] = await Promise.all([
-      this.repository.activity(workspaceId),
-      this.deliveries.countSent(userId, new Date(now.getTime() - 7 * 86400000)),
-    ]);
-    const latest = await this.repository.preference(userId, workspaceId);
-    if (!latest) return true;
+
     const trigger = evaluatePushTriggers({
       now,
-      timezone: latest.timezone,
-      weeklyEnabled: latest.weeklyCheckinEnabled,
-      weeklyDay: latest.weeklyCheckinDay,
-      weeklyHour: latest.weeklyCheckinHour,
-      hiatusEnabled: latest.hiatusRescueEnabled,
-      lastActivity,
-      sentLastSevenDays,
+      timezone: preference.timezone,
+      weeklyEnabled: preference.weeklyCheckinEnabled,
+      weeklyDay: preference.weeklyCheckinDay,
+      weeklyHour: preference.weeklyCheckinHour,
+      hiatusEnabled: preference.hiatusRescueEnabled,
+      lastActivity: pageContext.activities.get(workspaceId) ?? null,
+      sentLastSevenDays: pageContext.sentCounts.get(userId) ?? 0,
     });
     if (!trigger) return true;
     if (Date.now() + 8000 >= deadline) return false;
-    const devices = await this.repository.devices(userId);
+
+    const devices = pageContext.devicesByUser.get(userId) ?? [];
     if (!devices.length) return true;
     if (!(await this.repository.active(userId, workspaceId))) return true;
+
     const id = await this.deliveries.claim({ userId, workspaceId, ...trigger });
     if (!id) return true;
     await this.sendDevices({

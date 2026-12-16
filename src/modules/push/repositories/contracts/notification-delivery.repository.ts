@@ -8,4 +8,8 @@ export abstract class NotificationDeliveryRepository {
   }): Promise<string | null>;
 
   abstract countSent(userId: string, since: Date): Promise<number>;
+  abstract countSentMany(
+    userIds: string[],
+    since: Date,
+  ): Promise<Map<string, number>>;
 }

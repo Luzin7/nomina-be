@@ -3,7 +3,7 @@ import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { WorkspaceUser } from '@modules/workspace/entities/WorkspaceUser';
 import { WorkspaceUserRepository } from '@modules/workspace/repositories/contracts/WorkspaceUserRepository';
 import { Injectable } from '@nestjs/common';
-import { and, count, eq } from 'drizzle-orm';
+import { and, count, eq, sql } from 'drizzle-orm';
 import { WorkspaceUserMapper } from '../mappers/workspace-user.mapper';
 import * as schema from '../schema';
 import { ensureEntityId } from './ensure-entity-id';
@@ -17,6 +17,14 @@ export class WorkspaceUserRepositoryImplementation implements WorkspaceUserRepos
     workspaceId: string,
   ): Promise<void> {
     await this.drizzle.db.transaction(async (tx) => {
+      await tx.execute(sql`set local lock_timeout = '3s'`);
+      await tx.execute(sql`set local statement_timeout = '15s'`);
+      await tx
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(eq(schema.users.id, userId))
+        .for('update');
+
       await tx
         .update(schema.workspaceUsers)
         .set({ isDefault: false })

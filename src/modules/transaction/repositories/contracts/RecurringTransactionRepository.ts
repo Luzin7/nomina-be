@@ -45,9 +45,14 @@ export type CreateGeneratedTransactionsResult =
   | { outcome: 'written'; createdCount: number }
   | { outcome: 'skipped-rule-locked' };
 
+export type CreateRecurringOptions = {
+  recurringCreationKeyHash?: string;
+};
+
 export abstract class RecurringTransactionRepository {
   abstract create(
     recurringTransaction: RecurringTransaction,
+    options?: CreateRecurringOptions,
   ): Promise<RecurringTransaction>;
 
   abstract update(

@@ -1,7 +1,14 @@
 import { UserRole } from '@constants/enums';
 import { ErrorPresenter } from '@infra/presenters/ErrorPresenter';
 import { InstallmentPurchasePresenter } from '@modules/transaction/presenters/InstallmentPurchase.presenter';
-import { Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Headers,
+  HttpCode,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { CurrentLoggedUser } from '@providers/auth/decorators/CurrentLoggedUser.decorator';
 import { Idempotent } from '@providers/auth/decorators/Idempotency.decorator';
@@ -29,8 +36,14 @@ export class CreateInstallmentPurchaseController {
     @CurrentLoggedUser() { sub, workspaceId }: TokenPayloadSchema,
     @Body(CreateInstallmentPurchasePipe)
     body: CreateInstallmentPurchaseRequest,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    const data = await this.service.execute({ ...body, sub, workspaceId });
+    const data = await this.service.execute({
+      ...body,
+      sub,
+      workspaceId,
+      idempotencyKey,
+    });
 
     if (data.isLeft()) {
       return ErrorPresenter.toHTTP(data.value);

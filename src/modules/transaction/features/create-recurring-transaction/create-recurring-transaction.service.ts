@@ -20,6 +20,7 @@ import { Injectable } from '@nestjs/common';
 import { TokenPayloadBase } from '@providers/auth/strategys/jwtStrategy';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { Service } from '@shared/core/contracts/Service';
+import { DomainError } from '@shared/core/errors/DomainError';
 import { Either, left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { calculateInstallmentEndDate } from '@utils/installmentSchedule';
@@ -186,9 +187,18 @@ export class CreateRecurringTransactionService implements Service<
     today: Date;
     timezone: string;
   }): Promise<Either<Error, Transaction | null>> {
+    const recurringCreationKeyHash = this.recurringCreationKeyHash(request);
     if (!request.firstOccurrenceDate) {
-      await this.recurringRepository.create(recurring);
-      return right(null);
+      try {
+        await this.recurringRepository.create(
+          recurring,
+          recurringCreationKeyHash ? { recurringCreationKeyHash } : undefined,
+        );
+        return right(null);
+      } catch (error) {
+        if (error instanceof DomainError) return left(error);
+        throw error;
+      }
     }
     const firstDate = this.dateProvider.startOfDay(
       request.firstOccurrenceDate,
@@ -219,24 +229,25 @@ export class CreateRecurringTransactionService implements Service<
       { recurring, firstInstallment: first.value },
       {
         actorId: request.sub,
-        ...(request.idempotencyKey
-          ? {
-              recurringCreationKeyHash: createHash('sha256')
-                .update(
-                  JSON.stringify([
-                    'recurring-create',
-                    request.workspaceId,
-                    request.sub,
-                    request.idempotencyKey,
-                  ]),
-                )
-                .digest('hex'),
-            }
-          : {}),
+        ...(recurringCreationKeyHash ? { recurringCreationKeyHash } : {}),
       },
     );
     if (persisted.isLeft()) return left(persisted.value);
     return right(first.value);
+  }
+
+  private recurringCreationKeyHash(request: Request): string | undefined {
+    if (!request.idempotencyKey) return undefined;
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          'recurring-create',
+          request.workspaceId,
+          request.sub,
+          request.idempotencyKey,
+        ]),
+      )
+      .digest('hex');
   }
 
   private async validateDestinationAccount(

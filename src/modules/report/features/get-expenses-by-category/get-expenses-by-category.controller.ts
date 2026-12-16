@@ -1,3 +1,5 @@
+import { RATE_LIMITS } from '@constants/rateLimits';
+import { LimitByUser } from '@infra/http/throttling/decorators';
 import { Controller, Get, HttpCode, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { TopExpensesByCategoryPresenter } from '@modules/report/presenters/TopExpensesByCategory.presenter';
@@ -16,6 +18,7 @@ export class GetExpensesByCategoryController {
   constructor(private readonly service: GetExpensesByCategoryService) {}
 
   @Get('expenses-by-category')
+  @LimitByUser(RATE_LIMITS.userRoute.expensiveRead)
   @HttpCode(statusCode.OK)
   async handle(
     @CurrentLoggedUser() { workspaceId }: TokenPayloadSchema,

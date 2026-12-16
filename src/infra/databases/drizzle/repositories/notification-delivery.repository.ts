@@ -3,7 +3,7 @@ import { notificationDeliveries, users } from '@infra/databases/drizzle/schema';
 import { NotificationDeliveryRepository } from '@modules/push/repositories/contracts/notification-delivery.repository';
 import { PushKind } from '@modules/push/services/web-push.sender';
 import { Injectable } from '@nestjs/common';
-import { and, count, eq, gte, or, gt, sql } from 'drizzle-orm';
+import { and, count, eq, gte, inArray, or, gt, sql } from 'drizzle-orm';
 
 @Injectable()
 export class NotificationDeliveryRepositoryImplementation implements NotificationDeliveryRepository {
@@ -75,5 +75,32 @@ export class NotificationDeliveryRepositoryImplementation implements Notificatio
         );
       return row.total;
     });
+  }
+
+  async countSentMany(
+    userIds: string[],
+    since: Date,
+  ): Promise<Map<string, number>> {
+    if (userIds.length === 0) return new Map();
+
+    const rows = await this.drizzle.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '5000'`);
+      return tx
+        .select({
+          userId: notificationDeliveries.userId,
+          total: count(),
+        })
+        .from(notificationDeliveries)
+        .where(
+          and(
+            inArray(notificationDeliveries.userId, userIds),
+            eq(notificationDeliveries.status, 'sent'),
+            gte(notificationDeliveries.createdAt, since),
+          ),
+        )
+        .groupBy(notificationDeliveries.userId);
+    });
+
+    return new Map(rows.map((row) => [row.userId, row.total]));
   }
 }

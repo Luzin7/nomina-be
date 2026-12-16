@@ -31,6 +31,8 @@ const OUTCOME_MESSAGES: Record<RecurringGenerationOutcome, OutcomeMessage> = {
     `${JOB_NAME} completed: no recurring transactions were due.`,
   success: ({ generatedCount, skippedCount, processedCount }) =>
     `${JOB_NAME} completed: generated ${generatedCount} transactions from ${processedCount} recurring transactions (${skippedCount} skipped), no failures.`,
+  partial: ({ generatedCount, skippedCount, processedCount }) =>
+    `${JOB_NAME} stopped early due to time budget: generated ${generatedCount} transactions from ${processedCount} recurring transactions (${skippedCount} skipped).`,
   'partial-failure': ({
     generatedCount,
     skippedCount,
@@ -55,6 +57,7 @@ const OUTCOME_LOG_LEVEL: Record<
   'skipped-lock-held': 'log',
   'nothing-due': 'log',
   success: 'log',
+  partial: 'warn',
   'partial-failure': 'warn',
   'total-failure': 'error',
 };

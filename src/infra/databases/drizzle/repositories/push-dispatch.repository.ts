@@ -6,9 +6,13 @@ import {
   transactions,
   workspaceUsers,
 } from '@infra/databases/drizzle/schema';
-import { PushDispatchRepository } from '@modules/push/repositories/contracts/push-dispatch.repository';
+import {
+  DispatchDevice,
+  DispatchMemberPair,
+  PushDispatchRepository,
+} from '@modules/push/repositories/contracts/push-dispatch.repository';
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, max, or, sql } from 'drizzle-orm';
 
 @Injectable()
 export class PushDispatchRepositoryImplementation implements PushDispatchRepository {
@@ -97,6 +101,40 @@ export class PushDispatchRepositoryImplementation implements PushDispatchReposit
     });
   }
 
+  async activeMany(pairs: DispatchMemberPair[]): Promise<Set<string>> {
+    if (pairs.length === 0) return new Set();
+    const userIds = [...new Set(pairs.map((pair) => pair.userId))];
+    const requested = new Set(
+      pairs.map((pair) => `${pair.userId}:${pair.workspaceId}`),
+    );
+
+    const rows = await this.drizzle.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '5000'`);
+      return tx
+        .select({
+          userId: workspaceUsers.userId,
+          workspaceId: workspaceUsers.workspaceId,
+        })
+        .from(workspaceUsers)
+        .innerJoin(
+          pushPreferences,
+          and(
+            eq(pushPreferences.userId, workspaceUsers.userId),
+            eq(pushPreferences.workspaceId, workspaceUsers.workspaceId),
+            eq(pushPreferences.enabled, true),
+          ),
+        )
+        .where(inArray(workspaceUsers.userId, userIds));
+    });
+
+    const activeSet = new Set<string>();
+    for (const row of rows) {
+      const key = `${row.userId}:${row.workspaceId}`;
+      if (requested.has(key)) activeSet.add(key);
+    }
+    return activeSet;
+  }
+
   async disable(userId: string) {
     return this.drizzle.db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout = '5000'`);
@@ -122,6 +160,37 @@ export class PushDispatchRepositoryImplementation implements PushDispatchReposit
     });
   }
 
+  async devicesMany(userIds: string[]): Promise<Map<string, DispatchDevice[]>> {
+    if (userIds.length === 0) return new Map();
+
+    const rows = await this.drizzle.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '5000'`);
+      return tx
+        .select({
+          userId: pushSubscriptions.userId,
+          id: pushSubscriptions.id,
+          endpoint: pushSubscriptions.endpoint,
+          p256dh: pushSubscriptions.p256dh,
+          auth: pushSubscriptions.auth,
+        })
+        .from(pushSubscriptions)
+        .where(inArray(pushSubscriptions.userId, userIds));
+    });
+
+    const grouped = new Map<string, DispatchDevice[]>();
+    for (const row of rows) {
+      const existing = grouped.get(row.userId) ?? [];
+      existing.push({
+        id: row.id,
+        endpoint: row.endpoint,
+        p256dh: row.p256dh,
+        auth: row.auth,
+      });
+      grouped.set(row.userId, existing);
+    }
+    return grouped;
+  }
+
   async activity(workspaceId: string) {
     return this.drizzle.db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout = '5000'`);
@@ -135,6 +204,28 @@ export class PushDispatchRepositoryImplementation implements PushDispatchReposit
     });
   }
 
+  async activitiesMany(workspaceIds: string[]): Promise<Map<string, Date>> {
+    if (workspaceIds.length === 0) return new Map();
+
+    const rows = await this.drizzle.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '5000'`);
+      return tx
+        .select({
+          workspaceId: transactions.workspaceId,
+          lastCreatedAt: max(transactions.createdAt),
+        })
+        .from(transactions)
+        .where(inArray(transactions.workspaceId, workspaceIds))
+        .groupBy(transactions.workspaceId);
+    });
+
+    const result = new Map<string, Date>();
+    for (const row of rows) {
+      if (row.lastCreatedAt) result.set(row.workspaceId, row.lastCreatedAt);
+    }
+    return result;
+  }
+
   async watermark(userId: string, now: Date) {
     return this.drizzle.db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout = '5000'`);
@@ -142,6 +233,18 @@ export class PushDispatchRepositoryImplementation implements PushDispatchReposit
         .update(pushPreferences)
         .set({ lastEvaluatedAt: now })
         .where(eq(pushPreferences.userId, userId));
+    });
+  }
+
+  async watermarkMany(userIds: string[], now: Date): Promise<void> {
+    if (userIds.length === 0) return;
+
+    await this.drizzle.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL statement_timeout = '5000'`);
+      await tx
+        .update(pushPreferences)
+        .set({ lastEvaluatedAt: now })
+        .where(inArray(pushPreferences.userId, userIds));
     });
   }
 

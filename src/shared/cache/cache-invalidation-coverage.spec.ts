@@ -169,6 +169,7 @@ const WRITES: Record<string, Kind[]> = {
     ['goal'],
   'goal/features/delete-goal-contribution/delete-goal-contribution.service.ts':
     ['goal'],
+  'workspace/features/update-workspace/update-workspace.service.ts': ['ledger'],
 };
 
 type WriteClass =
@@ -239,6 +240,7 @@ const WRITE_CLASSES: Record<string, WriteClass> = {
     'none',
   'goal/features/delete-goal-contribution/delete-goal-contribution.service.ts':
     'none',
+  'workspace/features/update-workspace/update-workspace.service.ts': 'none',
 };
 
 const INVALIDATORS: Record<string, Kind> = {

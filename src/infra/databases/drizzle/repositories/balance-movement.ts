@@ -21,6 +21,27 @@ export type AppliedBalanceMovement = {
   workspaceId: string;
 };
 
+export type BatchBalanceMovementRow = {
+  workspaceId: string;
+  accountId: string;
+  transactionId: string | null;
+  cause: BalanceMovementCause;
+  delta: number;
+  balanceAfter: number;
+  actorId: string | null;
+};
+
+export type ApplyBatchBalanceMovementsParams = {
+  netDeltas: Map<string, bigint>;
+  movements: BatchBalanceMovementRow[];
+};
+
+const compareAccountIds = (left: string, right: string): number => {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+};
+
 export async function applyBalanceMovement(
   tx: DrizzleTransaction,
   { accountId, delta, cause, transactionId, actorId }: BalanceMovementParams,
@@ -54,4 +75,29 @@ export async function applyBalanceMovement(
     balanceAfter: account.balance,
     workspaceId: account.workspaceId,
   };
+}
+
+export async function applyBatchBalanceMovements(
+  tx: DrizzleTransaction,
+  { netDeltas, movements }: ApplyBatchBalanceMovementsParams,
+): Promise<boolean> {
+  const orderedDeltas = [...netDeltas.entries()]
+    .filter(([, delta]) => delta !== 0n)
+    .sort(([leftId], [rightId]) => compareAccountIds(leftId, rightId));
+
+  for (const [accountId, delta] of orderedDeltas) {
+    const [account] = await tx
+      .update(schema.accounts)
+      .set({ balance: sql`${schema.accounts.balance} + ${delta}` })
+      .where(eq(schema.accounts.id, accountId))
+      .returning({ id: schema.accounts.id });
+
+    if (!account) return false;
+  }
+
+  if (movements.length > 0) {
+    await tx.insert(schema.balanceMovements).values(movements);
+  }
+
+  return true;
 }

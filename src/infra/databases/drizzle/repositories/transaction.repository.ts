@@ -11,7 +11,12 @@ import {
   TransactionStatusChangedConcurrentlyError,
 } from '@modules/transaction/errors';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
-import { applyBalanceMovement, DrizzleTransaction } from './balance-movement';
+import {
+  applyBalanceMovement,
+  applyBatchBalanceMovements,
+  BatchBalanceMovementRow,
+  DrizzleTransaction,
+} from './balance-movement';
 import { AnyAccount } from '@modules/account/entities/types';
 import { CreditCard } from '@modules/account/entities/CreditCardAccount';
 import { AccountNotFoundError } from '@modules/account/errors';
@@ -64,6 +69,7 @@ import * as schema from '../schema';
 import { ensureEntityId } from './ensure-entity-id';
 import { InvoicePaymentAlreadyProcessedError } from '@modules/transaction/errors/InvoicePaymentAlreadyProcessedError';
 import { RecurringCreationAlreadyProcessedError } from '@modules/transaction/errors/RecurringCreationAlreadyProcessedError';
+import { TransactionCreationAlreadyProcessedError } from '@modules/transaction/errors/TransactionCreationAlreadyProcessedError';
 import {
   installmentCountSql,
   installmentNumberSql,
@@ -200,7 +206,7 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         : undefined,
       params.type ? eq(schema.transactions.type, params.type) : undefined,
       params.categoryId
-        ? eq(schema.transactions.categoryId, params.categoryId)
+        ? this.categorySubtreeCondition(params.workspaceId, params.categoryId)
         : undefined,
       params.accountId
         ? or(
@@ -213,6 +219,24 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         : undefined,
       params.status ? eq(schema.transactions.status, params.status) : undefined,
     );
+  }
+
+  private categorySubtreeCondition(workspaceId: string, categoryId: string) {
+    return sql`${schema.transactions.categoryId} IN (
+      WITH RECURSIVE category_tree AS (
+        SELECT ${schema.categories.id} AS id, 0 AS depth
+        FROM ${schema.categories}
+        WHERE ${schema.categories.id} = ${categoryId}
+          AND (${schema.categories.workspaceId} = ${workspaceId} OR ${schema.categories.workspaceId} IS NULL)
+        UNION ALL
+        SELECT c.id, ct.depth + 1
+        FROM ${schema.categories} c
+        INNER JOIN category_tree ct ON c.parent_id = ct.id
+        WHERE ct.depth < 10
+          AND (c.workspace_id = ${workspaceId} OR c.workspace_id IS NULL)
+      )
+      SELECT id FROM category_tree
+    )`;
   }
 
   async getTopExpensesByCategory(params: {
@@ -414,17 +438,55 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       .values(
         params.transactions.map((item) => TransactionMapper.toDatabase(item)),
       );
-    for (const item of params.transactions) {
-      const deltas = this.applyBalanceEffects(
-        params.accounts,
-        item.balanceEffects(),
-      );
-      await this.writeBalanceDeltas(tx, deltas, {
-        transactionId: ensureEntityId(item),
-        cause: BalanceMovementCause.TRANSACTION_CREATED,
-        actorId: params.actorId,
-      });
+
+    const { netDeltas, movements } = this.collectBatchBalanceMovements(
+      params.transactions,
+      params.accounts,
+      params.actorId,
+    );
+
+    const applied = await applyBatchBalanceMovements(tx, {
+      netDeltas,
+      movements,
+    });
+    if (!applied) throw new AccountNotFoundError('Conta não encontrada.');
+  }
+
+  private collectBatchBalanceMovements(
+    transactions: Transaction[],
+    accounts: Map<string, AnyAccount>,
+    actorId: string,
+  ): {
+    netDeltas: Map<string, bigint>;
+    movements: BatchBalanceMovementRow[];
+  } {
+    const netDeltas = new Map<string, bigint>();
+    const movements: BatchBalanceMovementRow[] = [];
+
+    for (const item of transactions) {
+      const transactionId = ensureEntityId(item);
+      const deltas = this.applyBalanceEffects(accounts, item.balanceEffects());
+      const ordered = [...deltas.entries()]
+        .filter(([, delta]) => delta !== 0n)
+        .sort(([leftId], [rightId]) => compareIds(leftId, rightId));
+
+      for (const [accountId, delta] of ordered) {
+        const account = accounts.get(accountId);
+        if (!account) throw new AccountNotFoundError('Conta não encontrada.');
+        netDeltas.set(accountId, (netDeltas.get(accountId) ?? 0n) + delta);
+        movements.push({
+          workspaceId: account.workspaceId,
+          accountId,
+          transactionId,
+          cause: BalanceMovementCause.TRANSACTION_CREATED,
+          delta: Number(delta),
+          balanceAfter: Number(account.balance),
+          actorId,
+        });
+      }
     }
+
+    return { netDeltas, movements };
   }
 
   async createWithBalanceUpdate(
@@ -434,7 +496,25 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
   ): Promise<Either<Error, void>> {
     try {
       await this.drizzle.db.transaction(async (tx) => {
-        const accounts = await this.lockAccountsForWrite(tx, transaction);
+        await tx.execute(sql`set local lock_timeout = '3s'`);
+        await tx.execute(sql`set local statement_timeout = '15s'`);
+
+        if (context.transactionCreationKeyHash) {
+          const [key] = await tx
+            .insert(schema.transactionCreationKeys)
+            .values({
+              keyHash: context.transactionCreationKeyHash,
+              workspaceId: transaction.workspaceId,
+            })
+            .onConflictDoNothing()
+            .returning({ keyHash: schema.transactionCreationKeys.keyHash });
+          if (!key) throw new TransactionCreationAlreadyProcessedError();
+        }
+
+        const accounts = await this.lockAccounts(tx, [
+          transaction.accountId,
+          transaction.destinationAccountId,
+        ]);
 
         if (context.invoicePaymentKeyHash) {
           const [key] = await tx
@@ -463,6 +543,12 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
           applyEffects,
           context,
         );
+
+        const afterPersist = context.afterPersist;
+        if (afterPersist) {
+          const transactionId = ensureEntityId(transaction);
+          await this.drizzle.runWithin(tx, () => afterPersist(transactionId));
+        }
       });
 
       return right(undefined);
@@ -480,7 +566,8 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
 
     try {
       await this.drizzle.db.transaction(async (tx) => {
-        const accounts = await this.lockAccountsForWrite(tx, firstInstallment);
+        await tx.execute(sql`set local lock_timeout = '3s'`);
+        await tx.execute(sql`set local statement_timeout = '15s'`);
 
         if (context.recurringCreationKeyHash) {
           const [key] = await tx
@@ -493,6 +580,11 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
             .returning({ keyHash: schema.recurringCreationKeys.keyHash });
           if (!key) throw new RecurringCreationAlreadyProcessedError();
         }
+
+        const accounts = await this.lockAccounts(tx, [
+          firstInstallment.accountId,
+          firstInstallment.destinationAccountId,
+        ]);
 
         await tx
           .insert(schema.recurringTransactions)
@@ -518,19 +610,6 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       if (error instanceof DomainError) return left(error);
       throw error;
     }
-  }
-
-  private async lockAccountsForWrite(
-    tx: DrizzleTransaction,
-    transaction: Transaction,
-  ): Promise<Map<string, AnyAccount>> {
-    await tx.execute(sql`set local lock_timeout = '3s'`);
-    await tx.execute(sql`set local statement_timeout = '15s'`);
-
-    return this.lockAccounts(tx, [
-      transaction.accountId,
-      transaction.destinationAccountId,
-    ]);
   }
 
   private async persistWithBalanceUpdate(
@@ -866,7 +945,10 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
     const due = this.dueCardTransactionsFilter(now);
 
     const rows = await this.drizzle.db
-      .select({ transaction: schema.transactions })
+      .select({
+        transaction: schema.transactions,
+        timezone: schema.workspaces.timezone,
+      })
       .from(schema.transactions)
       .innerJoin(
         schema.accounts,
@@ -893,11 +975,17 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       )
       .where(due);
 
+    const timezonesByWorkspace = new Map<string, string>();
+    for (const row of rows) {
+      timezonesByWorkspace.set(row.transaction.workspaceId, row.timezone);
+    }
+
     return {
       transactions: rows.map(({ transaction }) =>
         TransactionMapper.toDomain(transaction),
       ),
       totalDue: totals.totalDue,
+      timezonesByWorkspace,
     };
   }
 

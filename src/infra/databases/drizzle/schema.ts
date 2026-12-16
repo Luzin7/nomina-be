@@ -170,6 +170,9 @@ export const workspaceUsers = pgTable(
       table.userId,
     ),
     index('idx_wu_user_default').on(table.userId, table.isDefault),
+    uniqueIndex('ux_wu_user_default_true')
+      .on(table.userId)
+      .where(sql`${table.isDefault} = true`),
   ],
 );
 
@@ -926,6 +929,16 @@ export const recurringCreationKeys = pgTable('recurring_creation_keys', {
 });
 
 export const batchCreationKeys = pgTable('batch_creation_keys', {
+  keyHash: text('key_hash').primaryKey(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+    .defaultNow()
+    .notNull(),
+});
+
+export const transactionCreationKeys = pgTable('transaction_creation_keys', {
   keyHash: text('key_hash').primaryKey(),
   workspaceId: text('workspace_id')
     .notNull()

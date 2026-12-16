@@ -9,6 +9,10 @@ export interface RateLimitRule {
 
 export const RATE_LIMITS = {
   user: { limit: 600, ttl: ONE_MINUTE_MS },
+  userRoute: {
+    batch: { limit: 30, ttl: ONE_MINUTE_MS },
+    expensiveRead: { limit: 60, ttl: ONE_MINUTE_MS },
+  },
   client: {
     default: { limit: 60, ttl: ONE_MINUTE_MS },
     login: { limit: 20, ttl: ONE_MINUTE_MS },

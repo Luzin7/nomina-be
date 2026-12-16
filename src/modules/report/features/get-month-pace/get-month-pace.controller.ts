@@ -1,4 +1,6 @@
 import { UserRole } from '@constants/enums';
+import { RATE_LIMITS } from '@constants/rateLimits';
+import { LimitByUser } from '@infra/http/throttling/decorators';
 import { ErrorPresenter } from '@infra/presenters/ErrorPresenter';
 import { MonthPacePresenter } from '@modules/report/presenters/MonthPace.presenter';
 import { Controller, Get, HttpCode, Query, UseGuards } from '@nestjs/common';
@@ -22,6 +24,7 @@ export class GetMonthPaceController {
   constructor(private readonly service: GetMonthPaceService) {}
 
   @Get('month-pace')
+  @LimitByUser(RATE_LIMITS.userRoute.expensiveRead)
   @HttpCode(statusCode.OK)
   @ApiQuery({ name: 'month', required: true, type: Number, example: 11 })
   @ApiQuery({ name: 'year', required: true, type: Number, example: 2026 })

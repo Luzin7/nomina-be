@@ -89,6 +89,25 @@ describe('GenerateRecurringTransactionsJobController', () => {
     expect(loggerError).not.toHaveBeenCalled();
   });
 
+  it('logs budget-exhausted partial outcome at warn', async () => {
+    await log(
+      summaryOf({
+        outcome: 'partial',
+        budgetExhausted: true,
+        generatedCount: 2,
+        skippedCount: 0,
+        failedCount: 0,
+        processedCount: 2,
+      }),
+    );
+
+    expect(loggerWarn).toHaveBeenCalledWith(
+      expect.stringMatching(/stopped early due to time budget/i),
+    );
+    expect(loggerLog).not.toHaveBeenCalled();
+    expect(loggerError).not.toHaveBeenCalled();
+  });
+
   it('logs partial failure at warn with generated and failed counters', async () => {
     await log(
       summaryOf({

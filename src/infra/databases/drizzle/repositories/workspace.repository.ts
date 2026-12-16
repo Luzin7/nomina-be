@@ -8,7 +8,7 @@ import {
   WorkspaceRepository,
 } from '@modules/workspace/repositories/contracts/WorkspaceRepository';
 import { Injectable } from '@nestjs/common';
-import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { CategoryMapper } from '../mappers/category.mapper';
 import { WorkspaceMapper } from '../mappers/workspace.mapper';
 import * as schema from '../schema';
@@ -41,6 +41,13 @@ export class WorkspaceRepositoryImplementation implements WorkspaceRepository {
   ): Promise<void> {
     await this.drizzle.db.transaction(async (tx) => {
       if (owner.isDefault) {
+        await tx.execute(sql`set local lock_timeout = '3s'`);
+        await tx.execute(sql`set local statement_timeout = '15s'`);
+        await tx
+          .select({ id: schema.users.id })
+          .from(schema.users)
+          .where(eq(schema.users.id, owner.userId))
+          .for('update');
         await tx
           .update(schema.workspaceUsers)
           .set({ isDefault: false })

@@ -1,13 +1,12 @@
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { GetCreditCardInvoiceService } from '@modules/account/features/get-credit-card-invoice/get-credit-card-invoice.handler';
-import { AccountNotFoundError } from '@modules/account/errors';
-import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
 import { InvoiceCalendar } from '@modules/account/valueObjects/InvoiceCalendar';
-import { Transaction } from '@modules/transaction/entities/Transaction';
 import {
   CardInvoiceAutopayFailedError,
   CardInvoiceAutopayFailureError,
 } from '@modules/transaction/errors';
+import { InsufficientSourceBalanceError } from '@modules/transaction/errors/InsufficientSourceBalanceError';
+import { InvoicePaymentAlreadyProcessedError } from '@modules/transaction/errors/InvoicePaymentAlreadyProcessedError';
 import { PayCreditCardInvoiceService } from '@modules/transaction/features/pay-credit-card-invoice/pay-credit-card-invoice.service';
 import {
   AutopayCandidate,
@@ -71,10 +70,6 @@ type ClaimResult =
   | { claimId: string; skip?: undefined }
   | { skip: AutopaySkipReason };
 
-type FundedPayment =
-  | { transaction: Transaction }
-  | { insufficientAvailable: bigint };
-
 const NO_ATTEMPT_RESULTS: InvoiceResult[] = ['already-paid', 'nothing-to-pay'];
 
 const newTally = (): Tally => ({
@@ -127,7 +122,6 @@ export class AutoPayCardInvoicesJobService {
 
   constructor(
     private readonly settlements: CardInvoiceSettlementRepository,
-    private readonly accountRepository: AccountRepository,
     private readonly getInvoice: GetCreditCardInvoiceService,
     private readonly payInvoice: PayCreditCardInvoiceService,
     private readonly cache: CacheProvider,
@@ -351,81 +345,42 @@ export class AutoPayCardInvoicesJobService {
     claimId: string,
     amount: bigint,
   ): Promise<InvoiceResult> {
-    const payment = await this.payIfFunded(context, claimId, amount);
+    const periodKey = keyOf({ month: context.month, year: context.year });
 
-    if ('insufficientAvailable' in payment) {
-      await this.settlements.releaseClaim(claimId);
-      this.warnInsufficientBalance(
-        context,
-        amount,
-        payment.insufficientAvailable,
-      );
-      return 'insufficient-balance';
-    }
-
-    await this.attachTransaction(claimId, payment.transaction, amount);
-    return 'settled';
-  }
-
-  private async payIfFunded(
-    context: InvoiceContext,
-    claimId: string,
-    amount: bigint,
-  ): Promise<FundedPayment> {
     try {
-      const available = await this.sourceBalanceOf(context.card);
-      if (available < amount) return { insufficientAvailable: available };
+      const paid = await this.payInvoice.execute({
+        automated: true,
+        workspaceId: context.card.workspaceId,
+        sub: SYSTEM_ACTOR_ID,
+        creditCardAccountId: context.card.cardAccountId,
+        sourceAccountId: context.card.sourceAccountId,
+        amount: Number(amount),
+        month: context.month,
+        year: context.year,
+        categoryId: undefined,
+        idempotencyKey: `autopay:${context.card.cardAccountId}:${periodKey}:${claimId}`,
+        requireSufficientSourceBalance: true,
+        onPersisted: (transactionId) =>
+          this.settlements.attachTransaction(claimId, transactionId),
+      });
 
-      return { transaction: await this.pay(context, amount) };
+      if (paid.isRight()) return 'settled';
+
+      if (paid.value instanceof InsufficientSourceBalanceError) {
+        await this.settlements.releaseClaim(claimId);
+        this.warnInsufficientBalance(context, amount, paid.value.available);
+        return 'insufficient-balance';
+      }
+
+      if (paid.value instanceof InvoicePaymentAlreadyProcessedError) {
+        return 'already-settled';
+      }
+
+      throw paid.value;
     } catch (error) {
       await this.settlements.releaseClaim(claimId);
       throw new CardInvoiceAutopayFailureError({
         step: 'pay',
-        cause: error,
-        amount,
-      });
-    }
-  }
-
-  private async sourceBalanceOf(card: AutopayCandidate): Promise<bigint> {
-    const source = await this.accountRepository.findById(card.sourceAccountId);
-    if (source?.workspaceId !== card.workspaceId) {
-      throw new AccountNotFoundError('Conta de origem não encontrada.');
-    }
-
-    return source.balance;
-  }
-
-  private async pay(
-    { card, month, year }: InvoiceContext,
-    amount: bigint,
-  ): Promise<Transaction> {
-    const paid = await this.payInvoice.execute({
-      automated: true,
-      workspaceId: card.workspaceId,
-      sub: SYSTEM_ACTOR_ID,
-      creditCardAccountId: card.cardAccountId,
-      sourceAccountId: card.sourceAccountId,
-      amount: Number(amount),
-      month,
-      year,
-      categoryId: undefined,
-    });
-    if (paid.isLeft()) throw paid.value;
-
-    return paid.value;
-  }
-
-  private async attachTransaction(
-    claimId: string,
-    transaction: Transaction,
-    amount: bigint,
-  ): Promise<void> {
-    try {
-      await this.settlements.attachTransaction(claimId, transaction.id);
-    } catch (error) {
-      throw new CardInvoiceAutopayFailureError({
-        step: 'attach-claim',
         cause: error,
         amount,
       });
