@@ -35,7 +35,7 @@ export class ListFrequentTransactionsService {
       )
       .slice(0, 5)
       .map(({ row, amounts }) => {
-        const values = amounts.sort((a, b) => a - b);
+        const values = amounts.toSorted((a, b) => a - b);
         const middle = Math.floor(values.length / 2);
         const amountCents =
           values.length % 2

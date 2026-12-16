@@ -82,13 +82,18 @@ export class ResolveCategorySuggestionService {
       visible.find(
         (category) =>
           normaliseMerchant(category.name) === normaliseMerchant(preferred),
-      ) ??
-      [...visible].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+      ) ?? visible.toSorted((a, b) => this.compareById(a, b))[0];
     if (!fallback) return null;
     return {
       categoryId: fallback.id,
       confidence: 'fallback',
       source: 'fallback',
     };
+  }
+
+  private compareById(a: SuggestionCategory, b: SuggestionCategory): number {
+    if (a.id < b.id) return -1;
+    if (a.id > b.id) return 1;
+    return 0;
   }
 }

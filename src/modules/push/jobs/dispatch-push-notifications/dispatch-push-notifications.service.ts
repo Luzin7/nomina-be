@@ -95,31 +95,56 @@ export class DispatchPushNotificationsService {
       users = await this.repository.batch(started);
       const fresh = users.filter((user) => !seen.has(user.userId));
       if (!fresh.length) break;
-      let processedInPage = 0;
-      for (const preference of fresh) {
-        if (Date.now() + 8000 >= deadline) break;
-        const completed = await this.processAndRotate(
-          preference,
-          deadline,
-          summary,
-        );
-        if (!completed) break;
-        seen.add(preference.userId);
-        processedInPage++;
-        summary.evaluatedCount++;
-      }
+      const processedInPage = await this.processBatchPage({
+        fresh,
+        seen,
+        deadline,
+        summary,
+      });
       if (processedInPage < fresh.length) {
         summary.remainingCount = users.length - processedInPage;
         this.logger.warn('step=dispatch budgetExhausted=true');
         break;
       }
     } while (users.length === 25);
-    if (summary.failedCount)
-      summary.outcome = summary.sentCount ? 'partial-failure' : 'total-failure';
-    else if (summary.sentCount) summary.outcome = 'success';
+    summary.outcome = this.resolveOutcome(summary);
     if (summary.outcome === 'partial-failure')
       this.logger.error('step=dispatch outcome=partial-failure');
     return summary;
+  }
+
+  private async processBatchPage({
+    fresh,
+    seen,
+    deadline,
+    summary,
+  }: {
+    fresh: DispatchPreference[];
+    seen: Set<string>;
+    deadline: number;
+    summary: Summary;
+  }): Promise<number> {
+    let processedInPage = 0;
+    for (const preference of fresh) {
+      if (Date.now() + 8000 >= deadline) break;
+      const completed = await this.processAndRotate(
+        preference,
+        deadline,
+        summary,
+      );
+      if (!completed) break;
+      seen.add(preference.userId);
+      processedInPage++;
+      summary.evaluatedCount++;
+    }
+    return processedInPage;
+  }
+
+  private resolveOutcome(summary: Summary): Summary['outcome'] {
+    if (summary.failedCount && summary.sentCount) return 'partial-failure';
+    if (summary.failedCount) return 'total-failure';
+    if (summary.sentCount) return 'success';
+    return 'nothing-due';
   }
 
   private async processAndRotate(

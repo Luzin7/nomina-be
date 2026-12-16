@@ -6,7 +6,9 @@ import {
   TransactionType,
 } from '@constants/enums';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
+import { AnyAccount } from '@modules/account/entities/types';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
+import { Category } from '@modules/category/entities/Category';
 import { CategoryRepository } from '@modules/category/repositories/contracts/CategoryRepository';
 import { Transaction } from '@modules/transaction/entities/Transaction';
 import { BatchCategoryTypeMismatchError } from '@modules/transaction/errors/BatchCategoryTypeMismatchError';
@@ -157,26 +159,51 @@ export class CreateTransactionsBatchService {
       ? await this.categories.findManyByIds(explicit)
       : [];
     for (const item of request.items) {
-      const account = accounts.find((value) => value.id === item.accountId);
-      const destination = item.destinationAccountId
-        ? accounts.find((value) => value.id === item.destinationAccountId)
-        : undefined;
-      if (!account) return left(await this.accountError(item.accountId));
-      if (item.destinationAccountId && !destination)
-        return left(await this.accountError(item.destinationAccountId));
-      if (
-        item.type === TransactionType.TRANSFER &&
-        destination?.type === AccountType.CREDIT_CARD
-      )
-        return left(new CreditCardTransferNotAllowedError());
-      if (!item.categoryId || item.type === TransactionType.TRANSFER) continue;
-      const category = categories.find((value) => value.id === item.categoryId);
-      if (!category) return left(new CategoryNotFoundError());
-      if (category.workspaceId !== request.workspaceId || category.isHidden)
-        return left(new UnauthorizedError('Categoria inválida.'));
-      if (category.type !== item.type)
-        return left(new BatchCategoryTypeMismatchError());
+      const accountCheck = await this.validateItemAccounts(item, accounts);
+      if (accountCheck.isLeft()) return accountCheck;
+      const categoryCheck = this.validateItemCategory(
+        item,
+        categories,
+        request.workspaceId,
+      );
+      if (categoryCheck.isLeft()) return categoryCheck;
     }
+    return right(undefined);
+  }
+
+  private async validateItemAccounts(
+    item: Request['items'][number],
+    accounts: AnyAccount[],
+  ): Promise<Either<Error, void>> {
+    if (!accounts.some((value) => value.id === item.accountId))
+      return left(await this.accountError(item.accountId));
+    if (!item.destinationAccountId) return right(undefined);
+    const destination = accounts.find(
+      (value) => value.id === item.destinationAccountId,
+    );
+    if (!destination)
+      return left(await this.accountError(item.destinationAccountId));
+    if (
+      item.type === TransactionType.TRANSFER &&
+      destination.type === AccountType.CREDIT_CARD
+    )
+      return left(new CreditCardTransferNotAllowedError());
+    return right(undefined);
+  }
+
+  private validateItemCategory(
+    item: Request['items'][number],
+    categories: Category[],
+    workspaceId: string,
+  ): Either<Error, void> {
+    if (!item.categoryId || item.type === TransactionType.TRANSFER)
+      return right(undefined);
+    const category = categories.find((value) => value.id === item.categoryId);
+    if (!category) return left(new CategoryNotFoundError());
+    if (category.workspaceId !== workspaceId || category.isHidden)
+      return left(new UnauthorizedError('Categoria inválida.'));
+    if (category.type !== item.type)
+      return left(new BatchCategoryTypeMismatchError());
     return right(undefined);
   }
 }

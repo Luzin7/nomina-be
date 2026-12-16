@@ -301,77 +301,129 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
             item.destinationAccountId,
           ]),
         );
-        for (const item of params.transactions) {
-          const source = accounts.get(item.accountId);
-          const destination = item.destinationAccountId
-            ? accounts.get(item.destinationAccountId)
-            : undefined;
-          if (!source || (item.destinationAccountId && !destination))
-            throw new AccountNotFoundError();
-          if (
-            source.workspaceId !== params.workspaceId ||
-            (destination && destination.workspaceId !== params.workspaceId)
-          )
-            throw new UnauthorizedError('Conta inválida.');
-          if (
-            item.type === TransactionType.TRANSFER &&
-            destination?.type === AccountType.CREDIT_CARD
-          )
-            throw new CreditCardTransferNotAllowedError();
-        }
-        const categoryIds = [
-          ...new Set(
-            params.transactions
-              .filter((item) => item.type !== TransactionType.TRANSFER)
-              .map((item) => item.categoryId),
-          ),
-        ];
-        const categories = categoryIds.length
-          ? await tx
-              .select()
-              .from(schema.categories)
-              .where(inArray(schema.categories.id, categoryIds))
-              .for('share')
-          : [];
-        for (const item of params.transactions) {
-          if (
-            item.type === TransactionType.TRANSFER &&
-            item.categoryId === SYSTEM_CATEGORY.TRANSFER.id
-          )
-            continue;
-          const category = categories.find(
-            (value) => value.id === item.categoryId,
-          );
-          if (!category) throw new CategoryNotFoundError();
-          if (category.workspaceId !== params.workspaceId || category.isHidden)
-            throw new UnauthorizedError('Categoria inválida.');
-          if (category.type !== item.type)
-            throw new BatchCategoryTypeMismatchError();
-        }
-        for (const item of params.transactions) ensureEntityId(item);
-        await tx
-          .insert(schema.transactions)
-          .values(
-            params.transactions.map((item) =>
-              TransactionMapper.toDatabase(item),
-            ),
-          );
-        for (const item of params.transactions) {
-          const deltas = this.applyBalanceEffects(
-            accounts,
-            item.balanceEffects(),
-          );
-          await this.writeBalanceDeltas(tx, deltas, {
-            transactionId: ensureEntityId(item),
-            cause: BalanceMovementCause.TRANSACTION_CREATED,
-            actorId: params.actorId,
-          });
-        }
+        this.validateBatchAccounts(
+          params.transactions,
+          accounts,
+          params.workspaceId,
+        );
+        await this.validateBatchCategories(
+          tx,
+          params.transactions,
+          params.workspaceId,
+        );
+        await this.persistBatchTransactions(tx, {
+          transactions: params.transactions,
+          accounts,
+          actorId: params.actorId,
+        });
       });
       return right(undefined);
     } catch (error) {
       if (error instanceof DomainError) return left(error);
       throw error;
+    }
+  }
+
+  private validateBatchAccounts(
+    transactions: Transaction[],
+    accounts: Map<string, AnyAccount>,
+    workspaceId: string,
+  ): void {
+    for (const item of transactions) {
+      this.validateBatchItemAccounts(item, accounts, workspaceId);
+    }
+  }
+
+  private validateBatchItemAccounts(
+    item: Transaction,
+    accounts: Map<string, AnyAccount>,
+    workspaceId: string,
+  ): void {
+    const source = accounts.get(item.accountId);
+    const destination = item.destinationAccountId
+      ? accounts.get(item.destinationAccountId)
+      : undefined;
+    if (!source || (item.destinationAccountId && !destination))
+      throw new AccountNotFoundError();
+    if (source.workspaceId !== workspaceId)
+      throw new UnauthorizedError('Conta inválida.');
+    if (destination && destination.workspaceId !== workspaceId)
+      throw new UnauthorizedError('Conta inválida.');
+    if (
+      item.type === TransactionType.TRANSFER &&
+      destination?.type === AccountType.CREDIT_CARD
+    )
+      throw new CreditCardTransferNotAllowedError();
+  }
+
+  private async validateBatchCategories(
+    tx: DrizzleTransaction,
+    transactions: Transaction[],
+    workspaceId: string,
+  ): Promise<void> {
+    const categoryIds = [
+      ...new Set(
+        transactions
+          .filter((item) => item.type !== TransactionType.TRANSFER)
+          .map((item) => item.categoryId),
+      ),
+    ];
+    const categories = categoryIds.length
+      ? await tx
+          .select()
+          .from(schema.categories)
+          .where(inArray(schema.categories.id, categoryIds))
+          .for('share')
+      : [];
+    const categoriesById = new Map(
+      categories.map((category) => [category.id, category]),
+    );
+    for (const item of transactions) {
+      this.validateBatchItemCategory(item, categoriesById, workspaceId);
+    }
+  }
+
+  private validateBatchItemCategory(
+    item: Transaction,
+    categoriesById: Map<string, typeof schema.categories.$inferSelect>,
+    workspaceId: string,
+  ): void {
+    if (
+      item.type === TransactionType.TRANSFER &&
+      item.categoryId === SYSTEM_CATEGORY.TRANSFER.id
+    )
+      return;
+    const category = categoriesById.get(item.categoryId);
+    if (!category) throw new CategoryNotFoundError();
+    if (category.workspaceId !== workspaceId || category.isHidden)
+      throw new UnauthorizedError('Categoria inválida.');
+    if (category.type !== item.type) throw new BatchCategoryTypeMismatchError();
+  }
+
+  private async persistBatchTransactions(
+    tx: DrizzleTransaction,
+    params: {
+      transactions: Transaction[];
+      accounts: Map<string, AnyAccount>;
+      actorId: string;
+    },
+  ): Promise<void> {
+    for (const item of params.transactions) ensureEntityId(item);
+    await tx
+      .insert(schema.transactions)
+      .values(
+        params.transactions.map((item) => TransactionMapper.toDatabase(item)),
+      );
+    for (const item of params.transactions) {
+      const deltas = this.applyBalanceEffects(
+        params.accounts,
+        item.balanceEffects(),
+      );
+      await this.writeBalanceDeltas(tx, deltas, {
+        transactionId: ensureEntityId(item),
+        cause: BalanceMovementCause.TRANSACTION_CREATED,
+        actorId: params.actorId,
+      });
     }
   }
 
