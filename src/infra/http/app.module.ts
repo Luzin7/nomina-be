@@ -1,3 +1,4 @@
+import { PushModule } from '@modules/push/Push.module';
 import { AccountModule } from '@modules/account/Account.module';
 import { BudgetModule } from '@modules/budget/Budget.module';
 import { CardCycleModule } from '@modules/card-cycle/CardCycle.module';
@@ -29,6 +30,7 @@ import { buildRateLimitOptions } from './throttling/rate-limit.options';
 
 @Module({
   imports: [
+    PushModule,
     ConfigModule.forRoot({ isGlobal: true }),
     SentryModule.forRoot(),
     ThrottlerModule.forRoot(

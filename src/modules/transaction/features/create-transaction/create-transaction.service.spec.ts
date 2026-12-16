@@ -103,6 +103,7 @@ describe('CreateTransactionService', () => {
 
     transactionRepository = {
       createWithBalanceUpdate: jest.fn(),
+      createBatchWithBalanceUpdate: jest.fn(),
       createInstallmentPlan: jest.fn(),
       create: jest.fn(),
       findUniqueById: jest.fn(),

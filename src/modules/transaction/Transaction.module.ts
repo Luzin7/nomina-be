@@ -1,3 +1,9 @@
+import { ListFrequentTransactionsController } from '@modules/transaction/features/list-frequent-transactions/list-frequent-transactions.controller';
+import { ListFrequentTransactionsService } from '@modules/transaction/features/list-frequent-transactions/list-frequent-transactions.service';
+import { CreateTransactionsBatchController } from '@modules/transaction/features/create-transactions-batch/create-transactions-batch.controller';
+import { CreateTransactionsBatchService } from '@modules/transaction/features/create-transactions-batch/create-transactions-batch.service';
+import { SuggestCategoriesController } from '@modules/transaction/features/suggest-categories/suggest-categories.controller';
+import { ResolveCategorySuggestionService } from '@modules/transaction/services/resolve-category-suggestion.service';
 import { AccountModule } from '@modules/account/Account.module';
 import { DatabaseModule } from '@infra/databases/Database.module';
 import { UserModule } from '@modules/user/User.module';
@@ -59,6 +65,9 @@ import { NextGenerationDateCalculator } from './services/contracts/NextGeneratio
 
 @Module({
   controllers: [
+    ListFrequentTransactionsController,
+    CreateTransactionsBatchController,
+    SuggestCategoriesController,
     CreateTransactionController,
     DeleteTransactionController,
     ListTransactionController,
@@ -92,6 +101,9 @@ import { NextGenerationDateCalculator } from './services/contracts/NextGeneratio
     AccountModule,
   ],
   providers: [
+    ListFrequentTransactionsService,
+    CreateTransactionsBatchService,
+    ResolveCategorySuggestionService,
     CreateTransactionService,
     DeleteTransactionService,
     FindTransactionByIdService,

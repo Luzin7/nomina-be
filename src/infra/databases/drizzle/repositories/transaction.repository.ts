@@ -1,3 +1,15 @@
+import { CategoryNotFoundError } from '@modules/category/errors';
+import { BatchCreationAlreadyProcessedError } from '@modules/transaction/errors/BatchCreationAlreadyProcessedError';
+import { BatchCategoryTypeMismatchError } from '@modules/transaction/errors/BatchCategoryTypeMismatchError';
+import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
+import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
+import {
+  CreditCardTransferNotAllowedError,
+  TransactionAlreadyCompletedError,
+  TransactionAlreadyPendingError,
+  TransactionNotFoundError,
+  TransactionStatusChangedConcurrentlyError,
+} from '@modules/transaction/errors';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { applyBalanceMovement, DrizzleTransaction } from './balance-movement';
 import { AnyAccount } from '@modules/account/entities/types';
@@ -14,12 +26,6 @@ import {
   Transaction,
   TransactionBalanceEffect,
 } from '@modules/transaction/entities/Transaction';
-import {
-  TransactionAlreadyCompletedError,
-  TransactionAlreadyPendingError,
-  TransactionNotFoundError,
-  TransactionStatusChangedConcurrentlyError,
-} from '@modules/transaction/errors';
 import {
   BalanceMovementContext,
   CreateBalanceMutation,
@@ -270,6 +276,103 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       ),
       totalExpense,
     };
+  }
+
+  async createBatchWithBalanceUpdate(params: {
+    transactions: Transaction[];
+    keyHash: string;
+    workspaceId: string;
+    actorId: string;
+  }): Promise<Either<Error, void>> {
+    try {
+      await this.drizzle.db.transaction(async (tx) => {
+        await tx.execute(sql`set local lock_timeout = '3s'`);
+        await tx.execute(sql`set local statement_timeout = '15s'`);
+        const [key] = await tx
+          .insert(schema.batchCreationKeys)
+          .values({ keyHash: params.keyHash, workspaceId: params.workspaceId })
+          .onConflictDoNothing()
+          .returning({ keyHash: schema.batchCreationKeys.keyHash });
+        if (!key) throw new BatchCreationAlreadyProcessedError();
+        const accounts = await this.lockAccounts(
+          tx,
+          params.transactions.flatMap((item) => [
+            item.accountId,
+            item.destinationAccountId,
+          ]),
+        );
+        for (const item of params.transactions) {
+          const source = accounts.get(item.accountId);
+          const destination = item.destinationAccountId
+            ? accounts.get(item.destinationAccountId)
+            : undefined;
+          if (!source || (item.destinationAccountId && !destination))
+            throw new AccountNotFoundError();
+          if (
+            source.workspaceId !== params.workspaceId ||
+            (destination && destination.workspaceId !== params.workspaceId)
+          )
+            throw new UnauthorizedError('Conta inválida.');
+          if (
+            item.type === TransactionType.TRANSFER &&
+            destination?.type === AccountType.CREDIT_CARD
+          )
+            throw new CreditCardTransferNotAllowedError();
+        }
+        const categoryIds = [
+          ...new Set(
+            params.transactions
+              .filter((item) => item.type !== TransactionType.TRANSFER)
+              .map((item) => item.categoryId),
+          ),
+        ];
+        const categories = categoryIds.length
+          ? await tx
+              .select()
+              .from(schema.categories)
+              .where(inArray(schema.categories.id, categoryIds))
+              .for('share')
+          : [];
+        for (const item of params.transactions) {
+          if (
+            item.type === TransactionType.TRANSFER &&
+            item.categoryId === SYSTEM_CATEGORY.TRANSFER.id
+          )
+            continue;
+          const category = categories.find(
+            (value) => value.id === item.categoryId,
+          );
+          if (!category) throw new CategoryNotFoundError();
+          if (category.workspaceId !== params.workspaceId || category.isHidden)
+            throw new UnauthorizedError('Categoria inválida.');
+          if (category.type !== item.type)
+            throw new BatchCategoryTypeMismatchError();
+        }
+        for (const item of params.transactions) ensureEntityId(item);
+        await tx
+          .insert(schema.transactions)
+          .values(
+            params.transactions.map((item) =>
+              TransactionMapper.toDatabase(item),
+            ),
+          );
+        for (const item of params.transactions) {
+          const deltas = this.applyBalanceEffects(
+            accounts,
+            item.balanceEffects(),
+          );
+          await this.writeBalanceDeltas(tx, deltas, {
+            transactionId: ensureEntityId(item),
+            cause: BalanceMovementCause.TRANSACTION_CREATED,
+            actorId: params.actorId,
+          });
+        }
+      });
+      return right(undefined);
+    } catch (error) {
+      if (error instanceof DomainError) return left(error);
+      throw error;
+    }
   }
 
   async createWithBalanceUpdate(

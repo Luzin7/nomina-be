@@ -77,6 +77,7 @@ describe('PayCreditCardInvoiceService', () => {
       sumTransactionsByWorkspaceId: jest.fn(),
       getTopExpensesByCategory: jest.fn(),
       createWithBalanceUpdate: jest.fn(),
+      createBatchWithBalanceUpdate: jest.fn(),
       createInstallmentPlan: jest.fn(),
       updateWithBalanceEffect: jest.fn(),
       deleteWithBalanceEffect: jest.fn(),

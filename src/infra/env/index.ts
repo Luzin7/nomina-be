@@ -44,6 +44,20 @@ export const envSchema = z.object({
   JWT_USER_REFRESH_EXPIRES_IN: z.coerce.number(),
   USER_REFRESH_EXPIRES_IN: z.coerce.number(),
   CRON_API_KEY: z.string().optional(),
+  VAPID_PUBLIC_KEY: z
+    .string()
+    .min(65)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
+  VAPID_PRIVATE_KEY: z
+    .string()
+    .min(32)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
+  VAPID_SUBJECT: z
+    .string()
+    .regex(/^(mailto:.+|https:\/\/.+)$/)
+    .optional(),
   NOMINA_INTERNAL_KEYS: internalKeyList,
   GIT_SHA: z.string().optional(),
   APP_VERSION: z.string().optional(),
@@ -57,6 +71,18 @@ export const envSchema = z.object({
 });
 
 export const appEnvSchema = envSchema.superRefine((value, context) => {
+  const vapid = [
+    value.VAPID_PUBLIC_KEY,
+    value.VAPID_PRIVATE_KEY,
+    value.VAPID_SUBJECT,
+  ];
+  if (vapid.some(Boolean) && !vapid.every(Boolean)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['VAPID_PUBLIC_KEY'],
+      message: 'Configuração VAPID incompleta',
+    });
+  }
   const missingInternalKeys =
     value.NODE_ENV === 'production' && value.NOMINA_INTERNAL_KEYS.length === 0;
 

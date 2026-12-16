@@ -1,3 +1,4 @@
+import { CreateTransactionsBatchController } from '@modules/transaction/features/create-transactions-batch/create-transactions-batch.controller';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { Type } from '@nestjs/common';
 import { AdjustAccountBalanceController } from '@modules/account/features/adjust-account-balance/adjust-account-balance.controller';
@@ -22,6 +23,14 @@ function idempotentMetadataOf(controller: Type<unknown>): unknown {
 }
 
 describe('idempotency route coverage', () => {
+  it('protects batch creation', () => {
+    expect(guardsOf(CreateTransactionsBatchController)).toContain(
+      IdempotencyGuard,
+    );
+    expect(
+      idempotentMetadataOf(CreateTransactionsBatchController),
+    ).toBeDefined();
+  });
   it('protects POST /transaction (create-transaction) with IdempotencyGuard', () => {
     expect(guardsOf(CreateTransactionController)).toContain(IdempotencyGuard);
   });

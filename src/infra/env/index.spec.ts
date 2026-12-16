@@ -40,6 +40,22 @@ describe('NOMINA_INTERNAL_KEYS', () => {
     USER_REFRESH_EXPIRES_IN: '604800',
   };
 
+  it('requires all VAPID settings together', () => {
+    expect(
+      appEnvSchema.safeParse({ ...baseEnv, VAPID_PUBLIC_KEY: 'a'.repeat(65) })
+        .success,
+    ).toBe(false);
+    expect(
+      appEnvSchema.safeParse({
+        ...baseEnv,
+        VAPID_PUBLIC_KEY: 'a'.repeat(65),
+        VAPID_PRIVATE_KEY: 'b'.repeat(32),
+        VAPID_SUBJECT: 'mailto:test@example.com',
+      }).success,
+    ).toBe(true);
+    expect(appEnvSchema.safeParse(baseEnv).success).toBe(true);
+  });
+
   it('requires NOMINA_INTERNAL_KEYS in production', () => {
     const result = appEnvSchema.safeParse({
       ...baseEnv,
