@@ -99,6 +99,8 @@ const WRITES: Record<string, Kind[]> = {
     'ledger',
     'month',
   ],
+  'transaction/features/create-transactions-batch/create-transactions-batch.service.ts':
+    ['ledger', 'month'],
   'transaction/features/update-transaction/update-transaction.service.ts': [
     'ledger',
     'month',
@@ -178,6 +180,8 @@ type WriteClass =
 
 const WRITE_CLASSES: Record<string, WriteClass> = {
   'transaction/features/create-transaction/create-transaction.service.ts':
+    'date',
+  'transaction/features/create-transactions-batch/create-transactions-batch.service.ts':
     'date',
   'transaction/features/update-transaction/update-transaction.service.ts':
     'date',
