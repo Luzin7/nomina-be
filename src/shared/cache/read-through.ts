@@ -3,8 +3,10 @@ import { Logger } from '@nestjs/common';
 import { performance } from 'node:perf_hooks';
 import { Either, right } from '@shared/core/errors/Either';
 import { CacheCodec, createStructuredCodec } from './cache-codec';
+import { SingleFlight } from './single-flight';
 
 const logger = new Logger('ReadThrough');
+const inFlight = new SingleFlight();
 
 interface ReadThroughInput<L, R> {
   cache: CacheProvider;
@@ -91,9 +93,11 @@ export async function readThrough<L, R>({
   const cached = await readCached(cache, key, codec);
   if (cached.status === 'hit') return right(cached.value);
 
-  const result = await loadWithTelemetry(key, cached.status, load);
-  if (result.isLeft()) return result;
+  return inFlight.run(key, async () => {
+    const result = await loadWithTelemetry(key, cached.status, load);
+    if (result.isLeft()) return result;
 
-  await storeCached(cache, key, result.value, ttlFor(result.value), codec);
-  return result;
+    await storeCached(cache, key, result.value, ttlFor(result.value), codec);
+    return result;
+  });
 }

@@ -17,7 +17,7 @@ import {
 import { NextGenerationDateCalculator } from '@modules/transaction/services/contracts/NextGenerationDateCalculator';
 import { Injectable, Logger } from '@nestjs/common';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
-import { captureException } from '@sentry/nestjs';
+import { captureException, captureMessage } from '@sentry/nestjs';
 import { invalidateMonthReads } from '@shared/cache/report-cache';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { Either, left, right } from '@shared/core/errors/Either';
@@ -25,6 +25,7 @@ import { getErrorDetails } from '@shared/utils/error-details';
 import { isPlanExhaustedBefore } from '@utils/installmentSchedule';
 
 const BATCH_SIZE = 50;
+const TIME_BUDGET_MS = 30_000;
 const LOCK_TTL_SECONDS = 300;
 const CACHE_TTL_SECONDS = 86400;
 const LOOK_AHEAD_DAYS = 7;
@@ -59,6 +60,7 @@ export type RecurringGenerationOutcome =
   | 'skipped-lock-held'
   | 'nothing-due'
   | 'success'
+  | 'partial'
   | 'partial-failure'
   | 'total-failure';
 
@@ -68,6 +70,7 @@ export interface GenerateRecurringTransactionsSummary {
   skippedCount: number;
   failedCount: number;
   processedCount: number;
+  budgetExhausted?: boolean;
 }
 
 interface GenerationCounters {
@@ -106,12 +109,14 @@ function skippedSummary(
 
 function classifyOutcome(
   counters: GenerationCounters,
+  budgetExhausted = false,
 ): RecurringGenerationOutcome {
   if (counters.processedCount === 0) return 'nothing-due';
-  if (counters.failedCount === 0) return 'success';
   if (counters.failedCount === counters.processedCount) return 'total-failure';
+  if (counters.failedCount > 0) return 'partial-failure';
+  if (budgetExhausted) return 'partial';
 
-  return 'partial-failure';
+  return 'success';
 }
 
 @Injectable()
@@ -172,7 +177,33 @@ export class GenerateRecurringTransactionsJobService {
         RUN_CLOCK_TIMEZONE,
       );
 
-      const counters = await this.generateAll(lookAheadDate);
+      const { budgetExhausted, ...counters } = await this.generateAll(
+        lookAheadDate,
+        now,
+      );
+
+      if (budgetExhausted) {
+        const elapsedMs = this.dateProvider.now().getTime() - now.getTime();
+        captureMessage(
+          'Recurring transaction generation stopped early: time budget exhausted',
+          {
+            level: 'warning',
+            extra: {
+              processedCount: counters.processedCount,
+              generatedCount: counters.generatedCount,
+              skippedCount: counters.skippedCount,
+              failedCount: counters.failedCount,
+              elapsedMs,
+              skippedDueToBudget: true,
+            },
+          },
+        );
+        return right({
+          ...counters,
+          budgetExhausted: true,
+          outcome: classifyOutcome(counters, true),
+        });
+      }
 
       await this.redis.set(cacheKey, '1', CACHE_TTL_SECONDS);
 
@@ -193,16 +224,29 @@ export class GenerateRecurringTransactionsJobService {
     }
   }
 
-  private async generateAll(lookAheadDate: Date): Promise<GenerationCounters> {
+  private isOverBudget(startedAt: Date): boolean {
+    return (
+      this.dateProvider.now().getTime() - startedAt.getTime() >= TIME_BUDGET_MS
+    );
+  }
+
+  private async generateAll(
+    lookAheadDate: Date,
+    startedAt: Date,
+  ): Promise<GenerationCounters & { budgetExhausted: boolean }> {
     const counters: GenerationCounters = {
       generatedCount: 0,
       skippedCount: 0,
       failedCount: 0,
       processedCount: 0,
     };
-    const generatedDatesByWorkspace = new Map<string, Date[]>();
+    const generatedByWorkspace = new Map<
+      string,
+      { timezone: string; dates: Date[] }
+    >();
     let afterId: string | null = null;
     let batch: RecurringRuleSchedule[];
+    let budgetExhausted = false;
 
     try {
       do {
@@ -212,54 +256,102 @@ export class GenerateRecurringTransactionsJobService {
           afterId,
         );
 
-        for (const schedule of batch) {
-          counters.processedCount++;
-
-          const outcome = await this.generateForRecurring(
-            schedule,
-            lookAheadDate,
-          );
-          counters.generatedCount += outcome.generatedCount;
-
-          if (outcome.skipped) counters.skippedCount++;
-          if (outcome.failed) counters.failedCount++;
-          if (outcome.persisted) {
-            this.trackGeneratedDates(
-              generatedDatesByWorkspace,
-              schedule.recurring.workspaceId,
-              outcome.generatedDates,
-            );
-          }
-        }
+        budgetExhausted = await this.processBatch({
+          batch,
+          lookAheadDate,
+          startedAt,
+          counters,
+          generatedByWorkspace,
+        });
+        if (budgetExhausted) break;
 
         afterId = batch.at(-1)?.recurring.id ?? null;
       } while (batch.length === BATCH_SIZE);
     } finally {
-      await this.invalidateReports(generatedDatesByWorkspace);
+      await this.invalidateReports(generatedByWorkspace);
     }
 
-    return counters;
+    return { ...counters, budgetExhausted };
+  }
+
+  private async processBatch({
+    batch,
+    lookAheadDate,
+    startedAt,
+    counters,
+    generatedByWorkspace,
+  }: {
+    batch: RecurringRuleSchedule[];
+    lookAheadDate: Date;
+    startedAt: Date;
+    counters: GenerationCounters;
+    generatedByWorkspace: Map<string, { timezone: string; dates: Date[] }>;
+  }): Promise<boolean> {
+    for (const schedule of batch) {
+      if (counters.processedCount > 0 && this.isOverBudget(startedAt)) {
+        this.logger.warn(
+          'Recurring generation stopped early: time budget exhausted.',
+        );
+        return true;
+      }
+
+      counters.processedCount++;
+      const outcome = await this.generateForRecurring(schedule, lookAheadDate);
+      this.recordOutcome({
+        outcome,
+        schedule,
+        counters,
+        generatedByWorkspace,
+      });
+    }
+
+    return false;
+  }
+
+  private recordOutcome({
+    outcome,
+    schedule,
+    counters,
+    generatedByWorkspace,
+  }: {
+    outcome: RecurrenceOutcome;
+    schedule: RecurringRuleSchedule;
+    counters: GenerationCounters;
+    generatedByWorkspace: Map<string, { timezone: string; dates: Date[] }>;
+  }): void {
+    counters.generatedCount += outcome.generatedCount;
+    if (outcome.skipped) counters.skippedCount++;
+    if (outcome.failed) counters.failedCount++;
+    if (outcome.persisted) {
+      this.trackGeneratedDates(
+        generatedByWorkspace,
+        schedule,
+        outcome.generatedDates,
+      );
+    }
   }
 
   private trackGeneratedDates(
-    datesByWorkspace: Map<string, Date[]>,
-    workspaceId: string,
+    generatedByWorkspace: Map<string, { timezone: string; dates: Date[] }>,
+    schedule: RecurringRuleSchedule,
     dates: Date[],
   ): void {
-    datesByWorkspace.set(workspaceId, [
-      ...(datesByWorkspace.get(workspaceId) ?? []),
-      ...dates,
-    ]);
+    const workspaceId = schedule.recurring.workspaceId;
+    const existing = generatedByWorkspace.get(workspaceId);
+    generatedByWorkspace.set(workspaceId, {
+      timezone: existing?.timezone ?? schedule.timezone,
+      dates: [...(existing?.dates ?? []), ...dates],
+    });
   }
 
   private async invalidateReports(
-    datesByWorkspace: Map<string, Date[]>,
+    generatedByWorkspace: Map<string, { timezone: string; dates: Date[] }>,
   ): Promise<void> {
-    const workspaces = [...datesByWorkspace];
+    const workspaces = [...generatedByWorkspace];
 
     const settled = await Promise.allSettled(
-      workspaces.map(([workspaceId, dates]) =>
-        this.invalidateWorkspaceReports(workspaceId, dates),
+      workspaces.map(([workspaceId, entry]) =>
+        this.invalidateWorkspaceReports(workspaceId, entry),
       ),
     );
 
@@ -271,11 +363,12 @@ export class GenerateRecurringTransactionsJobService {
 
   private async invalidateWorkspaceReports(
     workspaceId: string,
-    dates: Date[],
+    { timezone, dates }: { timezone: string; dates: Date[] },
   ): Promise<void> {
-    const timezone = await this.workspaceTimezone.execute(workspaceId);
+    const resolvedTimezone =
+      timezone || (await this.workspaceTimezone.execute(workspaceId));
     const months = dates.map((date) =>
-      this.dateProvider.format(date, 'YYYY-MM', timezone),
+      this.dateProvider.format(date, 'YYYY-MM', resolvedTimezone),
     );
 
     await invalidateMonthReads(

@@ -15,6 +15,7 @@ const RECONNECT_MIN_DELAY_MS = 50;
 const RECONNECT_MAX_DELAY_MS = 2000;
 const REPORT_THROTTLE_INTERVAL_MS = 60_000;
 const DEFAULT_LOCK_TTL_SECONDS = 30;
+const GENERATION_COUNTER_TTL_SECONDS = 7_776_000;
 export const RELEASE_LOCK_SCRIPT =
   "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
 
@@ -313,8 +314,12 @@ export class RedisService implements CacheProvider, OnModuleDestroy {
     }
 
     try {
-      const transaction = client.multi().set(key, initialValue, 'NX');
-      const results = await addResultCommand(transaction).exec();
+      const transaction = client
+        .multi()
+        .set(key, initialValue, 'EX', GENERATION_COUNTER_TTL_SECONDS, 'NX');
+      const results = await addResultCommand(transaction)
+        .expire(key, GENERATION_COUNTER_TTL_SECONDS)
+        .exec();
       if (!results) throw new Error(`Redis ${operation} transaction aborted`);
 
       const failed = results.find(([commandError]) => commandError);

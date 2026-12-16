@@ -1,4 +1,6 @@
 import { UserRole } from '@constants/enums';
+import { RATE_LIMITS } from '@constants/rateLimits';
+import { LimitByUser } from '@infra/http/throttling/decorators';
 import { ErrorPresenter } from '@infra/presenters/ErrorPresenter';
 import {
   SuggestCategoriesPipe,
@@ -18,6 +20,7 @@ export class SuggestCategoriesController {
   constructor(private readonly service: ResolveCategorySuggestionService) {}
 
   @Post('suggest-categories')
+  @LimitByUser(RATE_LIMITS.userRoute.expensiveRead)
   @HttpCode(200)
   async handle(
     @CurrentLoggedUser() { workspaceId }: TokenPayloadSchema,

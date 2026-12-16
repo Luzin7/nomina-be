@@ -67,11 +67,14 @@ export class SettleCardInstallmentsJobService {
 
   async execute(): Promise<SettleCardInstallmentsSummary> {
     const startedAt = this.dateProvider.now();
-    const { transactions: due, totalDue } =
-      await this.transactionRepository.findDueCardTransactions(
-        startedAt,
-        BATCH_SIZE,
-      );
+    const {
+      transactions: due,
+      totalDue,
+      timezonesByWorkspace,
+    } = await this.transactionRepository.findDueCardTransactions(
+      startedAt,
+      BATCH_SIZE,
+    );
 
     const counts = { settled: 0, skipped: 0, failed: 0 };
     const failures: SettlementFailure[] = [];
@@ -92,7 +95,7 @@ export class SettleCardInstallmentsJobService {
       }
     }
 
-    await this.invalidateReports(settledDatesByWorkspace);
+    await this.invalidateReports(settledDatesByWorkspace, timezonesByWorkspace);
     this.reportFailures(failures, counts.failed, processedCount);
 
     const remainingCount = totalDue - processedCount;
@@ -151,12 +154,17 @@ export class SettleCardInstallmentsJobService {
 
   private async invalidateReports(
     datesByWorkspace: Map<string, Date[]>,
+    timezonesByWorkspace?: Map<string, string>,
   ): Promise<void> {
     const workspaces = [...datesByWorkspace];
 
     const settled = await Promise.allSettled(
       workspaces.map(([workspaceId, dates]) =>
-        this.invalidateWorkspaceReports(workspaceId, dates),
+        this.invalidateWorkspaceReports(
+          workspaceId,
+          dates,
+          timezonesByWorkspace,
+        ),
       ),
     );
 
@@ -169,8 +177,11 @@ export class SettleCardInstallmentsJobService {
   private async invalidateWorkspaceReports(
     workspaceId: string,
     dates: Date[],
+    timezonesByWorkspace?: Map<string, string>,
   ): Promise<void> {
-    const timezone = await this.workspaceTimezone.execute(workspaceId);
+    const timezone =
+      timezonesByWorkspace?.get(workspaceId) ??
+      (await this.workspaceTimezone.execute(workspaceId));
     const months = dates.map((date) =>
       this.dateProvider.format(date, 'YYYY-MM', timezone),
     );

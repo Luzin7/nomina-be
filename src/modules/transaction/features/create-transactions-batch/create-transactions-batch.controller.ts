@@ -1,4 +1,6 @@
 import { UserRole } from '@constants/enums';
+import { RATE_LIMITS } from '@constants/rateLimits';
+import { LimitByUser } from '@infra/http/throttling/decorators';
 import { ErrorPresenter } from '@infra/presenters/ErrorPresenter';
 import {
   CreateTransactionsBatchPipe,
@@ -27,6 +29,7 @@ export class CreateTransactionsBatchController {
   constructor(private readonly service: CreateTransactionsBatchService) {}
 
   @Post('batch')
+  @LimitByUser(RATE_LIMITS.userRoute.batch)
   @Idempotent()
   @HttpCode(201)
   async handle(

@@ -3,8 +3,10 @@ import { MIN_INSTALLMENTS_FOR_PLAN } from '@constants/recurring';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { RecurringTransaction } from '@modules/transaction/entities/RecurringTransaction';
 import { Transaction } from '@modules/transaction/entities/Transaction';
+import { RecurringCreationAlreadyProcessedError } from '@modules/transaction/errors/RecurringCreationAlreadyProcessedError';
 import {
   CreateGeneratedTransactionsResult,
+  CreateRecurringOptions,
   DeleteRecurringTransactionQuery,
   FindManyRecurringByWorkspaceQuery,
   FindSummaryRulesQuery,
@@ -48,13 +50,39 @@ export class RecurringTransactionRepositoryImplementation implements RecurringTr
 
   async create(
     recurringTransaction: RecurringTransaction,
+    options?: CreateRecurringOptions,
   ): Promise<RecurringTransaction> {
-    const [created] = await this.drizzle.db
-      .insert(schema.recurringTransactions)
-      .values(RecurringTransactionMapper.toDatabase(recurringTransaction))
-      .returning();
+    if (!options?.recurringCreationKeyHash) {
+      const [created] = await this.drizzle.db
+        .insert(schema.recurringTransactions)
+        .values(RecurringTransactionMapper.toDatabase(recurringTransaction))
+        .returning();
 
-    return RecurringTransactionMapper.toDomain(created);
+      return RecurringTransactionMapper.toDomain(created);
+    }
+
+    const keyHash = options.recurringCreationKeyHash;
+    return this.drizzle.db.transaction(async (tx) => {
+      await tx.execute(sql`set local lock_timeout = '3s'`);
+      await tx.execute(sql`set local statement_timeout = '15s'`);
+
+      const [key] = await tx
+        .insert(schema.recurringCreationKeys)
+        .values({
+          keyHash,
+          workspaceId: recurringTransaction.workspaceId,
+        })
+        .onConflictDoNothing()
+        .returning({ keyHash: schema.recurringCreationKeys.keyHash });
+      if (!key) throw new RecurringCreationAlreadyProcessedError();
+
+      const [created] = await tx
+        .insert(schema.recurringTransactions)
+        .values(RecurringTransactionMapper.toDatabase(recurringTransaction))
+        .returning();
+
+      return RecurringTransactionMapper.toDomain(created);
+    });
   }
 
   async update(

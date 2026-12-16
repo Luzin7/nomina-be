@@ -14,6 +14,8 @@ import { right, left } from '@shared/core/errors/Either';
 import { RecurringTransactionRepository } from '@modules/transaction/repositories/contracts/RecurringTransactionRepository';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
+import { RecurringCreationAlreadyProcessedError } from '@modules/transaction/errors/RecurringCreationAlreadyProcessedError';
+import { createHash } from 'node:crypto';
 import { CreateRecurringTransactionService } from './create-recurring-transaction.service';
 
 function makeAccount(workspaceId = 'ws-1', id = 'acc-1') {
@@ -378,5 +380,39 @@ describe('CreateRecurringTransactionService', () => {
 
     expect(result.isRight()).toBe(true);
     if (result.isRight()) expect(result.value.installmentCount).toBeNull();
+  });
+
+  it('passes scoped recurringCreationKeyHash when idempotencyKey is provided without firstOccurrenceDate', async () => {
+    arrangeSuccessMocks();
+
+    const result = await service.execute(
+      makeRequest({ idempotencyKey: 'idem-rec-1' }),
+    );
+
+    const expectedHash = createHash('sha256')
+      .update(
+        JSON.stringify(['recurring-create', 'ws-1', 'user-1', 'idem-rec-1']),
+      )
+      .digest('hex');
+
+    expect(result.isRight()).toBe(true);
+    expect(recurringRepository.create).toHaveBeenCalledWith(
+      expect.any(Object),
+      { recurringCreationKeyHash: expectedHash },
+    );
+  });
+
+  it('returns left(RecurringCreationAlreadyProcessedError) on duplicate idempotencyKey without firstOccurrenceDate', async () => {
+    arrangeSuccessMocks();
+    recurringRepository.create.mockRejectedValue(
+      new RecurringCreationAlreadyProcessedError(),
+    );
+
+    const result = await service.execute(
+      makeRequest({ idempotencyKey: 'idem-rec-dup' }),
+    );
+
+    expect(result.isLeft()).toBe(true);
+    expect(result.value).toBeInstanceOf(RecurringCreationAlreadyProcessedError);
   });
 });

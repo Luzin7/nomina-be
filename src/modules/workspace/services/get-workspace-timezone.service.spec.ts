@@ -106,4 +106,16 @@ describe('GetWorkspaceTimezoneService', () => {
     await service.execute('ws-1');
     expect(workspaceRepository.findTimezoneById).toHaveBeenCalledTimes(2);
   });
+
+  it('caps the in-process memo at 500 entries and evicts the oldest workspace', async () => {
+    for (let i = 0; i < 501; i++) {
+      await service.execute(`ws-${i}`);
+    }
+
+    expect(workspaceRepository.findTimezoneById).toHaveBeenCalledTimes(501);
+    await service.execute('ws-500');
+    expect(workspaceRepository.findTimezoneById).toHaveBeenCalledTimes(501);
+    await service.execute('ws-0');
+    expect(workspaceRepository.findTimezoneById).toHaveBeenCalledTimes(502);
+  });
 });
