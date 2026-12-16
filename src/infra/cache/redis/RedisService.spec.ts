@@ -570,12 +570,14 @@ describe('RedisService delByPattern failures', () => {
 describe('RedisService counters', () => {
   const KEY = 'cache-gen:report:ws-1';
   const INITIAL = 1700000000000;
+  const NINETY_DAYS_SECONDS = 7_776_000;
 
   function makeMulti(execResult: unknown) {
     const transaction = {
       set: jest.fn().mockReturnThis(),
       get: jest.fn().mockReturnThis(),
       incr: jest.fn().mockReturnThis(),
+      expire: jest.fn().mockReturnThis(),
       exec: jest.fn().mockResolvedValue(execResult),
     };
     mockClient.multi.mockReturnValue(transaction);
@@ -587,32 +589,48 @@ describe('RedisService counters', () => {
     mockClient.multi.mockReset();
   });
 
-  it('reads a counter with SET NX then GET in one transaction', async () => {
+  it('reads a counter with SET EX NX, GET and EXPIRE in one transaction', async () => {
     const transaction = makeMulti([
       [null, 'OK'],
       [null, String(INITIAL)],
+      [null, 1],
     ]);
     const service = loadRedisService();
 
     await expect(service.readCounter(KEY, INITIAL)).resolves.toBe(INITIAL);
-    expect(transaction.set).toHaveBeenCalledWith(KEY, INITIAL, 'NX');
+    expect(transaction.set).toHaveBeenCalledWith(
+      KEY,
+      INITIAL,
+      'EX',
+      NINETY_DAYS_SECONDS,
+      'NX',
+    );
     expect(transaction.get).toHaveBeenCalledWith(KEY);
+    expect(transaction.expire).toHaveBeenCalledWith(KEY, NINETY_DAYS_SECONDS);
     expect(transaction.incr).not.toHaveBeenCalled();
     expect(transaction.exec).toHaveBeenCalledTimes(1);
   });
 
-  it('increments a counter with SET NX then INCR in one transaction', async () => {
+  it('increments a counter with SET EX NX, INCR and EXPIRE in one transaction', async () => {
     const transaction = makeMulti([
       [null, null],
       [null, INITIAL + 1],
+      [null, 1],
     ]);
     const service = loadRedisService();
 
     await expect(service.incrementCounter(KEY, INITIAL)).resolves.toBe(
       INITIAL + 1,
     );
-    expect(transaction.set).toHaveBeenCalledWith(KEY, INITIAL, 'NX');
+    expect(transaction.set).toHaveBeenCalledWith(
+      KEY,
+      INITIAL,
+      'EX',
+      NINETY_DAYS_SECONDS,
+      'NX',
+    );
     expect(transaction.incr).toHaveBeenCalledWith(KEY);
+    expect(transaction.expire).toHaveBeenCalledWith(KEY, NINETY_DAYS_SECONDS);
     expect(transaction.get).not.toHaveBeenCalled();
   });
 
@@ -721,6 +739,7 @@ describe('RedisService unavailable reporting throttle', () => {
       mockClient.multi.mockReturnValue({
         set: jest.fn().mockReturnThis(),
         incr: jest.fn().mockReturnThis(),
+        expire: jest.fn().mockReturnThis(),
         exec: jest.fn().mockRejectedValue(new Error('command timed out')),
       });
     }

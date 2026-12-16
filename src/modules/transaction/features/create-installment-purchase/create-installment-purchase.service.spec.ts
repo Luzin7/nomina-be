@@ -14,9 +14,11 @@ import {
   InstallmentCountOutOfRangeError,
   InvestmentAccountNotAllowedError,
 } from '@modules/transaction/errors';
+import { RecurringCreationAlreadyProcessedError } from '@modules/transaction/errors/RecurringCreationAlreadyProcessedError';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
-import { right } from '@shared/core/errors/Either';
+import { left, right } from '@shared/core/errors/Either';
+import { createHash } from 'node:crypto';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { CreateInstallmentPurchaseService } from './create-installment-purchase.service';
 
@@ -201,4 +203,40 @@ describe('CreateInstallmentPurchaseService', () => {
       ).not.toHaveBeenCalled();
     },
   );
+
+  it('passes scoped recurringCreationKeyHash when idempotencyKey is provided', async () => {
+    const result = await service.execute(
+      makeRequest({ idempotencyKey: 'idem-inst-1' }),
+    );
+
+    const expectedHash = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'installment-purchase',
+          'ws-1',
+          'user-1',
+          'idem-inst-1',
+        ]),
+      )
+      .digest('hex');
+
+    expect(result.isRight()).toBe(true);
+    expect(transactionRepository.createInstallmentPlan).toHaveBeenCalledWith(
+      expect.any(Object),
+      { actorId: 'user-1', recurringCreationKeyHash: expectedHash },
+    );
+  });
+
+  it('propagates RecurringCreationAlreadyProcessedError on duplicate idempotencyKey', async () => {
+    transactionRepository.createInstallmentPlan.mockResolvedValue(
+      left(new RecurringCreationAlreadyProcessedError()),
+    );
+
+    const result = await service.execute(
+      makeRequest({ idempotencyKey: 'idem-inst-dup' }),
+    );
+
+    expect(result.isLeft()).toBe(true);
+    expect(result.value).toBeInstanceOf(RecurringCreationAlreadyProcessedError);
+  });
 });

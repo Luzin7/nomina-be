@@ -1,4 +1,5 @@
 import { UserRole } from '@constants/enums';
+import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { Workspace } from '@modules/workspace/entities/Workspace';
 import { WorkspaceUser } from '@modules/workspace/entities/WorkspaceUser';
 import { WorkspaceNotFoundError } from '@modules/workspace/errors';
@@ -45,6 +46,7 @@ describe('UpdateWorkspaceService', () => {
   let service: UpdateWorkspaceService;
   let workspaceRepository: jest.Mocked<WorkspaceRepository>;
   let workspaceUserRepository: jest.Mocked<WorkspaceUserRepository>;
+  let cache: jest.Mocked<CacheProvider>;
 
   beforeEach(() => {
     workspaceRepository = {
@@ -62,10 +64,15 @@ describe('UpdateWorkspaceService', () => {
       findUserByWorkspaceAndUserId: jest.fn(),
     } as unknown as jest.Mocked<WorkspaceUserRepository>;
 
+    cache = {
+      incrementCounter: jest.fn().mockResolvedValue(1),
+    } as unknown as jest.Mocked<CacheProvider>;
+
     service = new UpdateWorkspaceService(
       workspaceRepository,
       workspaceUserRepository,
       new WorkspaceAccessPolicy(),
+      cache,
     );
   });
 
@@ -97,6 +104,23 @@ describe('UpdateWorkspaceService', () => {
     expect(result.isRight()).toBe(true);
     if (result.isRight()) expect(result.value.name).toBe('New Name');
     expect(workspaceRepository.update).toHaveBeenCalledTimes(1);
+    expect(cache.incrementCounter).not.toHaveBeenCalled();
+  });
+
+  it('invalidates ledger reads when workspace cycle changes', async () => {
+    workspaceUserRepository.findUserByWorkspaceAndUserId.mockResolvedValue(
+      makeMembership(UserRole.OWNER),
+    );
+    workspaceRepository.findById.mockResolvedValue(makeWorkspace());
+    workspaceRepository.update.mockImplementation(async (w) => w);
+
+    const result = await service.execute(makeRequest({ cycle: 'weekly' }));
+
+    expect(result.isRight()).toBe(true);
+    expect(cache.incrementCounter).toHaveBeenCalledWith(
+      'cache-gen:report:ws-1',
+      expect.any(Number),
+    );
   });
 
   it('should update the workspace for an ADMIN', async () => {

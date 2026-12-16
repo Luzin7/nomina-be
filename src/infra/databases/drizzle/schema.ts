@@ -18,6 +18,7 @@ import {
   numeric,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -169,6 +170,9 @@ export const workspaceUsers = pgTable(
       table.userId,
     ),
     index('idx_wu_user_default').on(table.userId, table.isDefault),
+    uniqueIndex('ux_wu_user_default_true')
+      .on(table.userId)
+      .where(sql`${table.isDefault} = true`),
   ],
 );
 
@@ -923,3 +927,141 @@ export const recurringCreationKeys = pgTable('recurring_creation_keys', {
     .defaultNow()
     .notNull(),
 });
+
+export const batchCreationKeys = pgTable('batch_creation_keys', {
+  keyHash: text('key_hash').primaryKey(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+    .defaultNow()
+    .notNull(),
+});
+
+export const transactionCreationKeys = pgTable('transaction_creation_keys', {
+  keyHash: text('key_hash').primaryKey(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+    .defaultNow()
+    .notNull(),
+});
+
+export const pushPreferences = pgTable(
+  'push_preferences',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    enabled: boolean('enabled').default(true).notNull(),
+    weeklyCheckinEnabled: boolean('weekly_checkin_enabled')
+      .default(true)
+      .notNull(),
+    weeklyCheckinDay: smallint('weekly_checkin_day').default(0).notNull(),
+    weeklyCheckinHour: smallint('weekly_checkin_hour').default(19).notNull(),
+    hiatusRescueEnabled: boolean('hiatus_rescue_enabled')
+      .default(true)
+      .notNull(),
+    timezone: text('timezone').default(DEFAULT_TIMEZONE).notNull(),
+    lastEvaluatedAt: timestamp('last_evaluated_at', {
+      withTimezone: true,
+      mode: 'date',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', {
+      withTimezone: true,
+      mode: 'date',
+    }).$onUpdate(() => new Date()),
+  },
+  (table) => [
+    check(
+      'chk_push_pref_checkin_day',
+      sql`${table.weeklyCheckinDay} BETWEEN 0 AND 6`,
+    ),
+    check(
+      'chk_push_pref_checkin_hour',
+      sql`${table.weeklyCheckinHour} BETWEEN 8 AND 20`,
+    ),
+    index('idx_push_preferences_enabled_eval').on(
+      table.enabled,
+      table.lastEvaluatedAt,
+    ),
+  ],
+);
+
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: text('id')
+      .primaryKey()
+      .$default(() => crypto.randomUUID()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent'),
+    lastSentAt: timestamp('last_sent_at', { withTimezone: true, mode: 'date' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', {
+      withTimezone: true,
+      mode: 'date',
+    }).$onUpdate(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex('ux_push_subscriptions_endpoint').on(table.endpoint),
+    index('idx_push_subscriptions_user').on(table.userId),
+  ],
+);
+
+export const notificationDeliveries = pgTable(
+  'notification_deliveries',
+  {
+    id: text('id')
+      .primaryKey()
+      .$default(() => crypto.randomUUID()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    type: text('type').notNull(),
+    periodKey: text('period_key').notNull(),
+    status: text('status').default('claimed').notNull(),
+    sentDevices: integer('sent_devices').default(0).notNull(),
+    failedDevices: integer('failed_devices').default(0).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' })
+      .defaultNow()
+      .notNull(),
+    sentAt: timestamp('sent_at', { withTimezone: true, mode: 'date' }),
+  },
+  (table) => [
+    check(
+      'chk_notification_delivery_type',
+      sql`${table.type} IN ('weekly_checkin', 'hiatus_rescue')`,
+    ),
+    check(
+      'chk_notification_delivery_status',
+      sql`${table.status} IN ('claimed', 'sent', 'failed', 'skipped_no_subs')`,
+    ),
+    uniqueIndex('ux_notification_deliveries_idempotency').on(
+      table.userId,
+      table.type,
+      table.periodKey,
+    ),
+    index('idx_notification_deliveries_user_created').on(
+      table.userId,
+      table.createdAt,
+    ),
+  ],
+);

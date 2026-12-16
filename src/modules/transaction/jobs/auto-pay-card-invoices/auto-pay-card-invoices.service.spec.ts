@@ -1,7 +1,7 @@
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { GetCreditCardInvoiceService } from '@modules/account/features/get-credit-card-invoice/get-credit-card-invoice.handler';
-import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
-import { makeCheckingAccount } from '@modules/account/test-helpers/mock-factories';
+import { InsufficientSourceBalanceError } from '@modules/transaction/errors/InsufficientSourceBalanceError';
+import { InvoicePaymentAlreadyProcessedError } from '@modules/transaction/errors/InvoicePaymentAlreadyProcessedError';
 import { PayCreditCardInvoiceService } from '@modules/transaction/features/pay-credit-card-invoice/pay-credit-card-invoice.service';
 import {
   AutopayCandidate,
@@ -49,7 +49,6 @@ const invoiceOf = (overrides: Record<string, unknown> = {}) => ({
 describe('AutoPayCardInvoicesJobService', () => {
   let service: AutoPayCardInvoicesJobService;
   let settlements: jest.Mocked<CardInvoiceSettlementRepository>;
-  let accounts: jest.Mocked<AccountRepository>;
   let getInvoice: jest.Mocked<GetCreditCardInvoiceService>;
   let payInvoice: jest.Mocked<PayCreditCardInvoiceService>;
   let cache: jest.Mocked<CacheProvider>;
@@ -83,22 +82,15 @@ describe('AutoPayCardInvoicesJobService', () => {
       releaseClaim: jest.fn().mockResolvedValue(undefined),
       attachTransaction: jest.fn().mockResolvedValue(undefined),
     } as unknown as jest.Mocked<CardInvoiceSettlementRepository>;
-    accounts = {
-      findById: jest.fn().mockResolvedValue(
-        makeCheckingAccount({
-          id: SOURCE_ID,
-          workspaceId: 'ws-1',
-          balance: 1_000_000n,
-        }),
-      ),
-    } as unknown as jest.Mocked<AccountRepository>;
     getInvoice = {
       execute: jest.fn(),
     } as unknown as jest.Mocked<GetCreditCardInvoiceService>;
     payInvoice = {
-      execute: jest
-        .fn()
-        .mockResolvedValue(right(makeTransaction({ id: 'tx-1' }))),
+      execute: jest.fn().mockImplementation(async (request) => {
+        const tx = makeTransaction({ id: 'tx-1' });
+        if (request.onPersisted) await request.onPersisted(tx.id);
+        return right(tx);
+      }),
     } as unknown as jest.Mocked<PayCreditCardInvoiceService>;
     cache = {
       acquireLock: jest.fn().mockResolvedValue(LOCK),
@@ -109,7 +101,6 @@ describe('AutoPayCardInvoicesJobService', () => {
 
     service = new AutoPayCardInvoicesJobService(
       settlements,
-      accounts,
       getInvoice,
       payInvoice,
       cache,
@@ -119,7 +110,7 @@ describe('AutoPayCardInvoicesJobService', () => {
 
   afterEach(() => jest.clearAllMocks());
 
-  it('should pay the exact invoice total from the configured source and attach the transaction', async () => {
+  it('should pay the exact invoice total from the configured source with deterministic idempotencyKey and attach in-tx', async () => {
     const summary = await runWith([makeCandidate()]);
 
     expect(payInvoice.execute).toHaveBeenCalledWith({
@@ -132,6 +123,9 @@ describe('AutoPayCardInvoicesJobService', () => {
       month: 3,
       year: 2024,
       categoryId: undefined,
+      idempotencyKey: 'autopay:card-1:2024-03:claim-1',
+      requireSufficientSourceBalance: true,
+      onPersisted: expect.any(Function),
     });
     expect(settlements.attachTransaction).toHaveBeenCalledWith(
       'claim-1',
@@ -139,6 +133,18 @@ describe('AutoPayCardInvoicesJobService', () => {
     );
     expect(summary.outcome).toBe('success');
     expect(summary.settledCount).toBe(1);
+  });
+
+  it('should skip as already-settled when invoice_payment_keys rejects a duplicate payment', async () => {
+    payInvoice.execute.mockResolvedValue(
+      left(new InvoicePaymentAlreadyProcessedError()),
+    );
+
+    const summary = await runWith([makeCandidate()]);
+
+    expect(settlements.releaseClaim).not.toHaveBeenCalled();
+    expect(summary.skipped['already-settled']).toBe(1);
+    expect(summary.failedCount).toBe(0);
   });
 
   it('should return nothing-due without touching candidates when the lock is held elsewhere', async () => {
@@ -302,20 +308,16 @@ describe('AutoPayCardInvoicesJobService', () => {
 
   describe('insufficient balance', () => {
     beforeEach(() => {
-      accounts.findById.mockResolvedValue(
-        makeCheckingAccount({
-          id: SOURCE_ID,
-          workspaceId: 'ws-1',
-          balance: TOTAL - 1n,
-        }),
+      payInvoice.execute.mockResolvedValue(
+        left(new InsufficientSourceBalanceError(TOTAL - 1n)),
       );
     });
 
-    it('should release the claim, skip and never pay', async () => {
+    it('should release the claim and skip when source balance is insufficient inside the transaction', async () => {
       const summary = await runWith([makeCandidate()]);
 
       expect(settlements.releaseClaim).toHaveBeenCalledWith('claim-1');
-      expect(payInvoice.execute).not.toHaveBeenCalled();
+      expect(settlements.attachTransaction).not.toHaveBeenCalled();
       expect(summary.skipped['insufficient-balance']).toBe(1);
       expect(summary.failedCount).toBe(0);
     });
@@ -347,12 +349,12 @@ describe('AutoPayCardInvoicesJobService', () => {
       expect(captureException).toHaveBeenCalled();
     });
 
-    it('should keep the claim when the payment succeeded but the attach failed', async () => {
+    it('should release the claim when in-tx attach fails and rolls back the payment', async () => {
       settlements.attachTransaction.mockRejectedValue(new Error('db down'));
 
       const summary = await runWith([makeCandidate()]);
 
-      expect(settlements.releaseClaim).not.toHaveBeenCalled();
+      expect(settlements.releaseClaim).toHaveBeenCalledWith('claim-1');
       expect(summary.failedCount).toBe(1);
     });
 

@@ -19,6 +19,7 @@ import {
   CannotPayInvoiceWithCreditCardError,
   SourceAndDestinationAccountMustBeDifferentError,
 } from '@modules/transaction/errors';
+import { InsufficientSourceBalanceError } from '@modules/transaction/errors/InsufficientSourceBalanceError';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
 import { Injectable } from '@nestjs/common';
 import { TokenPayloadBase } from '@providers/auth/strategys/jwtStrategy';
@@ -35,6 +36,8 @@ type Request = PayCreditCardInvoiceRequest &
     creditCardAccountId: string;
     automated?: true;
     idempotencyKey?: string;
+    requireSufficientSourceBalance?: boolean;
+    onPersisted?: (transactionId: string) => Promise<void>;
   };
 
 @Injectable()
@@ -171,7 +174,10 @@ export class PayCreditCardInvoiceService implements Service<
             invoiceKey,
             today: localToday,
             timezone: workspaceTimeZone,
+            requireSufficientSourceBalance:
+              props.requireSufficientSourceBalance,
           }),
+        ...(props.onPersisted ? { afterPersist: props.onPersisted } : {}),
       },
     );
     if (persisted.isLeft()) return left(persisted.value);
@@ -192,13 +198,27 @@ export class PayCreditCardInvoiceService implements Service<
     invoiceKey,
     today,
     timezone,
+    requireSufficientSourceBalance,
   }: {
     accounts: Map<string, AnyAccount>;
     transaction: Transaction;
     invoiceKey: string;
     today: string;
     timezone: string;
+    requireSufficientSourceBalance?: boolean;
   }): Promise<Either<Error, void>> {
+    if (requireSufficientSourceBalance) {
+      const source = accounts.get(transaction.accountId);
+      if (!source) {
+        return left(
+          new AccountNotFoundError('Conta de origem não encontrada.'),
+        );
+      }
+      if (source.balance < transaction.amount) {
+        return left(new InsufficientSourceBalanceError(source.balance));
+      }
+    }
+
     const card =
       transaction.destinationAccountId &&
       accounts.get(transaction.destinationAccountId);

@@ -3,7 +3,7 @@ import { REFRESH_TOKEN_COOKIE, readCookie } from '@shared/utils/cookies';
 import type { ExecutionContext } from '@nestjs/common';
 import { Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { CLIENT_LIMIT_KEY } from './decorators';
+import { CLIENT_LIMIT_KEY, USER_LIMIT_KEY } from './decorators';
 import { resolveClientIp, type ClientIpSource } from './client-ip';
 
 interface ThrottlerRequest {
@@ -94,10 +94,16 @@ export function buildClientTracker(internalKeys: string[]) {
   };
 }
 
-export function userTracker(req: ThrottlerRequest): string {
-  return buildKey(RATE_LIMIT_CATEGORIES.user, [
-    readAuthenticatedUserId(req) ?? '',
-  ]);
+export function userTracker(
+  req: ThrottlerRequest,
+  context?: ExecutionContext,
+): string {
+  const hasOwnBucket =
+    context && Reflect.getMetadata(USER_LIMIT_KEY, context.getHandler());
+  const userId = readAuthenticatedUserId(req) ?? '';
+  const parts = hasOwnBucket ? [routeOf(context), userId] : [userId];
+
+  return buildKey(RATE_LIMIT_CATEGORIES.user, parts);
 }
 
 export function refreshTokenTracker(req: ThrottlerRequest): string {

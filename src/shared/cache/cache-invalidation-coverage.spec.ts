@@ -99,6 +99,8 @@ const WRITES: Record<string, Kind[]> = {
     'ledger',
     'month',
   ],
+  'transaction/features/create-transactions-batch/create-transactions-batch.service.ts':
+    ['ledger', 'month'],
   'transaction/features/update-transaction/update-transaction.service.ts': [
     'ledger',
     'month',
@@ -167,6 +169,7 @@ const WRITES: Record<string, Kind[]> = {
     ['goal'],
   'goal/features/delete-goal-contribution/delete-goal-contribution.service.ts':
     ['goal'],
+  'workspace/features/update-workspace/update-workspace.service.ts': ['ledger'],
 };
 
 type WriteClass =
@@ -178,6 +181,8 @@ type WriteClass =
 
 const WRITE_CLASSES: Record<string, WriteClass> = {
   'transaction/features/create-transaction/create-transaction.service.ts':
+    'date',
+  'transaction/features/create-transactions-batch/create-transactions-batch.service.ts':
     'date',
   'transaction/features/update-transaction/update-transaction.service.ts':
     'date',
@@ -235,6 +240,7 @@ const WRITE_CLASSES: Record<string, WriteClass> = {
     'none',
   'goal/features/delete-goal-contribution/delete-goal-contribution.service.ts':
     'none',
+  'workspace/features/update-workspace/update-workspace.service.ts': 'none',
 };
 
 const INVALIDATORS: Record<string, Kind> = {

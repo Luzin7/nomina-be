@@ -1,3 +1,15 @@
+import { NotificationDeliveryRepository } from '@modules/push/repositories/contracts/notification-delivery.repository';
+import { NotificationDeliveryRepositoryImplementation } from '@infra/databases/drizzle/repositories/notification-delivery.repository';
+import { PushDispatchRepository } from '@modules/push/repositories/contracts/push-dispatch.repository';
+import { PushDispatchRepositoryImplementation } from '@infra/databases/drizzle/repositories/push-dispatch.repository';
+import { PushPreferenceRepository } from '@modules/push/repositories/contracts/push-preference.repository';
+import { PushSubscriptionRepository } from '@modules/push/repositories/contracts/push-subscription.repository';
+import { PushPreferenceRepositoryImplementation } from '@infra/databases/drizzle/repositories/push-preference.repository';
+import { PushSubscriptionRepositoryImplementation } from '@infra/databases/drizzle/repositories/push-subscription.repository';
+import { FrequentRepository } from '@modules/transaction/features/list-frequent-transactions/frequent.repository';
+import { FrequentRepositoryImplementation } from '@infra/databases/drizzle/repositories/frequent.repository';
+import { CategorySuggestionRepository } from '@modules/transaction/services/contracts/CategorySuggestionRepository';
+import { CategorySuggestionRepositoryImplementation } from '@infra/databases/drizzle/repositories/category-suggestion.repository';
 import { AccountRepository } from '@modules/account/repositories/contracts/AccountRepository';
 import { CardInvoiceRepository } from '@modules/account/repositories/contracts/CardInvoiceRepository';
 import { BudgetRepository } from '@modules/budget/repositories/contracts/BudgetRepository';
@@ -53,6 +65,27 @@ import { WorkspaceRepositoryImplementation } from './drizzle/repositories/worksp
 @Module({
   imports: [DateModule],
   providers: [
+    {
+      provide: NotificationDeliveryRepository,
+      useClass: NotificationDeliveryRepositoryImplementation,
+    },
+    {
+      provide: PushDispatchRepository,
+      useClass: PushDispatchRepositoryImplementation,
+    },
+    {
+      provide: PushPreferenceRepository,
+      useClass: PushPreferenceRepositoryImplementation,
+    },
+    {
+      provide: PushSubscriptionRepository,
+      useClass: PushSubscriptionRepositoryImplementation,
+    },
+    { provide: FrequentRepository, useClass: FrequentRepositoryImplementation },
+    {
+      provide: CategorySuggestionRepository,
+      useClass: CategorySuggestionRepositoryImplementation,
+    },
     DrizzleProvider,
     DrizzleTokenProvider,
     DrizzleService,
@@ -146,6 +179,12 @@ import { WorkspaceRepositoryImplementation } from './drizzle/repositories/worksp
     },
   ],
   exports: [
+    NotificationDeliveryRepository,
+    PushDispatchRepository,
+    PushPreferenceRepository,
+    PushSubscriptionRepository,
+    FrequentRepository,
+    CategorySuggestionRepository,
     DrizzleService,
     UserRepository,
     WorkspaceRepository,
