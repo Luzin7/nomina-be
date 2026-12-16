@@ -1,3 +1,5 @@
+import { RATE_LIMITS } from '@constants/rateLimits';
+import { LimitByUser } from '@infra/http/throttling/decorators';
 import { ErrorPresenter } from '@infra/presenters/ErrorPresenter';
 import { toHTTPProjectionHorizon } from '@modules/report/presenters/ProjectionHorizon.presenter';
 import { Controller, Get, HttpCode, Query } from '@nestjs/common';
@@ -17,6 +19,7 @@ export class GetProjectionController {
   constructor(private readonly service: GetProjectionService) {}
 
   @Get()
+  @LimitByUser(RATE_LIMITS.userRoute.expensiveRead)
   @HttpCode(statusCode.OK)
   @ApiQuery({ name: 'months', required: false, type: Number, example: 6 })
   async handle(

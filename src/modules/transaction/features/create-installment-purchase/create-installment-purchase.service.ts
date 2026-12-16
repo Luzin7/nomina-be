@@ -15,7 +15,7 @@ import {
 } from '@modules/transaction/errors';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
 import { Injectable } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { TokenPayloadBase } from '@providers/auth/strategys/jwtStrategy';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { Service } from '@shared/core/contracts/Service';
@@ -32,7 +32,8 @@ import {
 import { invalidateMonthReads } from '@shared/cache/report-cache';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 
-type Request = CreateInstallmentPurchaseRequest & TokenPayloadBase;
+type Request = CreateInstallmentPurchaseRequest &
+  TokenPayloadBase & { idempotencyKey?: string };
 
 export type InstallmentPurchase = {
   recurring: RecurringTransaction;
@@ -140,9 +141,14 @@ export class CreateInstallmentPurchaseService implements Service<
     if (firstOrError.isLeft()) return left(firstOrError.value);
     const firstInstallment = firstOrError.value;
 
+    const recurringCreationKeyHash = this.recurringCreationKeyHash(request);
+
     const persisted = await this.transactionRepository.createInstallmentPlan(
       { recurring, firstInstallment },
-      { actorId: request.sub },
+      {
+        actorId: request.sub,
+        ...(recurringCreationKeyHash ? { recurringCreationKeyHash } : {}),
+      },
     );
     if (persisted.isLeft()) return left(persisted.value);
 
@@ -200,5 +206,19 @@ export class CreateInstallmentPurchaseService implements Service<
     return firstDate > today
       ? TransactionStatus.PENDING
       : TransactionStatus.COMPLETED;
+  }
+
+  private recurringCreationKeyHash(request: Request): string | undefined {
+    if (!request.idempotencyKey) return undefined;
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          'installment-purchase',
+          request.workspaceId,
+          request.sub,
+          request.idempotencyKey,
+        ]),
+      )
+      .digest('hex');
   }
 }

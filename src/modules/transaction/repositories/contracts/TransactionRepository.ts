@@ -10,9 +10,11 @@ export type BalanceMovementContext = {
   actorId: string;
   invoicePaymentKeyHash?: string;
   recurringCreationKeyHash?: string;
+  transactionCreationKeyHash?: string;
   validate?: (
     accounts: Map<string, AnyAccount>,
   ) => Promise<Either<Error, void>>;
+  afterPersist?: (transactionId: string) => Promise<void>;
 };
 
 /**
@@ -34,6 +36,7 @@ export type UpdateTransactionStatusParams = {
 export type DueCardTransactions = {
   transactions: Transaction[];
   totalDue: number;
+  timezonesByWorkspace?: Map<string, string>;
 };
 
 export interface TransactionFilterParams {
@@ -79,6 +82,13 @@ export type CreateBalanceMutation = (
 
 export abstract class TransactionRepository {
   abstract create(transaction: Transaction): Promise<void>;
+  abstract createBatchWithBalanceUpdate(params: {
+    transactions: Transaction[];
+    keyHash: string;
+    workspaceId: string;
+    actorId: string;
+  }): Promise<Either<Error, void>>;
+
   abstract findUniqueById(id: string): Promise<Transaction | null>;
   abstract listTransactionsByWorkspaceId(
     params: ListTransactionsParams,

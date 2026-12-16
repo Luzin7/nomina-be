@@ -144,6 +144,40 @@ describe('SettleCardInstallmentsJobService', () => {
     );
   });
 
+  it('uses timezonesByWorkspace from findDueCardTransactions without calling workspaceTimezone.execute', async () => {
+    const due = [
+      makeDueAt('tx-a', 'ws-a', new Date('2024-01-31T23:00:00.000Z')),
+      makeDueAt('tx-b', 'ws-b', new Date('2024-01-31T23:00:00.000Z')),
+    ];
+    transactionRepository.findDueCardTransactions.mockResolvedValue({
+      transactions: due,
+      totalDue: 2,
+      timezonesByWorkspace: new Map([
+        ['ws-a', 'America/Sao_Paulo'],
+        ['ws-b', 'Asia/Tokyo'],
+      ]),
+    });
+    transactionRepository.updateStatusWithBalanceEffect.mockImplementation(
+      async ({ transactionId }) =>
+        right(due.find((tx) => tx.id === transactionId)!),
+    );
+    dateProvider.format.mockImplementation((date, formatString, timezone) =>
+      calendar.format(date, formatString, timezone),
+    );
+
+    await service.execute();
+
+    expect(workspaceTimezone.execute).not.toHaveBeenCalled();
+    expect(cache.incrementCounter).toHaveBeenCalledWith(
+      'cache-gen:report:month:ws-a:2024-01',
+      expect.any(Number),
+    );
+    expect(cache.incrementCounter).toHaveBeenCalledWith(
+      'cache-gen:report:month:ws-b:2024-02',
+      expect.any(Number),
+    );
+  });
+
   it('keeps bumping the other workspaces when one workspace fails', async () => {
     const due = [
       makeDueAt('tx-a', 'ws-a', new Date('2024-01-10T12:00:00.000Z')),

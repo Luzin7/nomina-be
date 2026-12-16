@@ -116,4 +116,57 @@ describe('readThrough', () => {
 
     expect(cache.ttls.get('k')).toBe(60);
   });
+
+  it('coalesces concurrent misses for the same key and does not cache rejected loads', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const load = jest.fn(async () => {
+      await gate;
+      return right({ count: 42 });
+    });
+
+    const first = readThrough({
+      cache,
+      key: 'stampede-k',
+      ttlSeconds: 900,
+      load,
+    });
+    const second = readThrough({
+      cache,
+      key: 'stampede-k',
+      ttlSeconds: 900,
+      load,
+    });
+    release();
+
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1).toEqual(right({ count: 42 }));
+    expect(r2).toEqual(right({ count: 42 }));
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const failingLoad = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValueOnce(right({ recovered: true }));
+
+    await expect(
+      readThrough({
+        cache,
+        key: 'reject-k',
+        ttlSeconds: 900,
+        load: failingLoad,
+      }),
+    ).rejects.toThrow('db down');
+    await expect(
+      readThrough({
+        cache,
+        key: 'reject-k',
+        ttlSeconds: 900,
+        load: failingLoad,
+      }),
+    ).resolves.toEqual(right({ recovered: true }));
+    expect(failingLoad).toHaveBeenCalledTimes(2);
+  });
 });

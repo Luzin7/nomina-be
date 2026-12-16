@@ -27,8 +27,10 @@ import { CreateTransactionRequest } from './create-transaction.dto';
 import { invalidateMonthReads } from '@shared/cache/report-cache';
 import { RecurringSuggestionDetectionDispatcher } from '../recurring-suggestions/recurring-suggestion-detection.dispatcher';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
+import { createHash } from 'node:crypto';
 
-type Request = CreateTransactionRequest & TokenPayloadBase;
+type Request = CreateTransactionRequest &
+  TokenPayloadBase & { idempotencyKey?: string };
 
 @Injectable()
 export class CreateTransactionService implements Service<
@@ -77,10 +79,15 @@ export class CreateTransactionService implements Service<
     if (transactionOrError.isLeft()) return left(transactionOrError.value);
     const transaction = transactionOrError.value;
 
+    const transactionCreationKeyHash = this.transactionCreationKeyHash(request);
+
     const persisted = await this.transactionRepository.createWithBalanceUpdate(
       transaction,
       (lockedAccounts) => this.applyBalanceEffects(lockedAccounts, transaction),
-      { actorId: request.sub },
+      {
+        actorId: request.sub,
+        ...(transactionCreationKeyHash ? { transactionCreationKeyHash } : {}),
+      },
     );
     if (persisted.isLeft()) return left(persisted.value);
 
@@ -246,5 +253,19 @@ export class CreateTransactionService implements Service<
     }
 
     return right(undefined);
+  }
+
+  private transactionCreationKeyHash(request: Request): string | undefined {
+    if (!request.idempotencyKey) return undefined;
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          'transaction-create',
+          request.workspaceId,
+          request.sub,
+          request.idempotencyKey,
+        ]),
+      )
+      .digest('hex');
   }
 }

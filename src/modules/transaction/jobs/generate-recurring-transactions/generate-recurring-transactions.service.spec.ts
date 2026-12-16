@@ -4,7 +4,7 @@ import {
   LockHandle,
 } from '@infra/cache/contracts/CacheProvider';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
-import { captureException } from '@sentry/nestjs';
+import { captureException, captureMessage } from '@sentry/nestjs';
 import { RecurringTransaction } from '@modules/transaction/entities/RecurringTransaction';
 import { Transaction } from '@modules/transaction/entities/Transaction';
 import {
@@ -20,10 +20,16 @@ import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { GenerateRecurringTransactionsJobService } from './generate-recurring-transactions.service';
 
-jest.mock('@sentry/nestjs', () => ({ captureException: jest.fn() }));
+jest.mock('@sentry/nestjs', () => ({
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
 
 const mockCaptureException = captureException as jest.MockedFunction<
   typeof captureException
+>;
+const mockCaptureMessage = captureMessage as jest.MockedFunction<
+  typeof captureMessage
 >;
 
 const loggerWarn = jest
@@ -858,6 +864,59 @@ describe('GenerateRecurringTransactionsJobService', () => {
       expect(
         recurringRepository.createGeneratedTransactions,
       ).toHaveBeenCalledTimes(1);
+    });
+
+    it('reuses schedule timezone for report invalidation without querying workspaceTimezone', async () => {
+      const recurring = makeRecurring({
+        startDate: new Date('2024-01-10T12:00:00.000Z'),
+      });
+      recurringRepository.listNeedingGeneration.mockResolvedValue([
+        scheduleOf(recurring, 'Asia/Tokyo'),
+      ]);
+
+      const result = await service.execute();
+
+      expect(result.isRight()).toBe(true);
+      expect(workspaceTimezone.execute).not.toHaveBeenCalled();
+    });
+
+    it('stops early when the time budget is exhausted, alerts Sentry, returns partial and does not mark the day processed', async () => {
+      const first = makeRecurring({
+        id: 'rec-1',
+        startDate: new Date('2024-01-10T12:00:00.000Z'),
+      });
+      const second = makeRecurring({
+        id: 'rec-2',
+        startDate: new Date('2024-01-10T12:00:00.000Z'),
+      });
+      recurringRepository.listNeedingGeneration.mockResolvedValue([
+        scheduleOf(first),
+        scheduleOf(second),
+      ]);
+      dateProvider.now
+        .mockReturnValueOnce(NOW)
+        .mockReturnValue(new Date(NOW.getTime() + 31_000));
+
+      const result = await service.execute();
+
+      expect(result.isRight()).toBe(true);
+      if (result.isRight()) {
+        expect(result.value.processedCount).toBe(1);
+        expect(result.value.budgetExhausted).toBe(true);
+        expect(result.value.outcome).toBe('partial');
+      }
+      expect(mockCaptureMessage).toHaveBeenCalledWith(
+        expect.stringMatching(/time budget exhausted/i),
+        expect.objectContaining({
+          level: 'warning',
+          extra: expect.objectContaining({
+            processedCount: 1,
+            elapsedMs: 31_000,
+            skippedDueToBudget: true,
+          }),
+        }),
+      );
+      expect(redis.set).not.toHaveBeenCalled();
     });
   });
 });

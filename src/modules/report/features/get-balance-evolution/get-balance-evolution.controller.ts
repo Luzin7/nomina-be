@@ -1,3 +1,5 @@
+import { RATE_LIMITS } from '@constants/rateLimits';
+import { LimitByUser } from '@infra/http/throttling/decorators';
 import { ErrorPresenter } from '@infra/presenters/ErrorPresenter';
 import { Controller, Get, HttpCode, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
@@ -16,6 +18,7 @@ export class BalanceEvolutionController {
   constructor(private readonly service: BalanceEvolutionService) {}
 
   @Get('balance-evolution')
+  @LimitByUser(RATE_LIMITS.userRoute.expensiveRead)
   @HttpCode(statusCode.OK)
   async handle(
     @CurrentLoggedUser() { sub, workspaceId }: TokenPayloadSchema,

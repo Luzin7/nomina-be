@@ -10,12 +10,13 @@ import { CategoryNotFoundError } from '@modules/category/errors';
 import { CategoryRepository } from '@modules/category/repositories/contracts/CategoryRepository';
 import { Transaction } from '@modules/transaction/entities/Transaction';
 import { CreditCardTransferNotAllowedError } from '@modules/transaction/errors';
+import { TransactionCreationAlreadyProcessedError } from '@modules/transaction/errors/TransactionCreationAlreadyProcessedError';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
 import { UnprocessableEntityException } from '@nestjs/common';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
-import { right } from '@shared/core/errors/Either';
+import { left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { RecurringSuggestionDetectionDispatcher } from '../recurring-suggestions/recurring-suggestion-detection.dispatcher';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { CreateTransactionService } from './create-transaction.service';
@@ -103,6 +104,7 @@ describe('CreateTransactionService', () => {
 
     transactionRepository = {
       createWithBalanceUpdate: jest.fn(),
+      createBatchWithBalanceUpdate: jest.fn(),
       createInstallmentPlan: jest.fn(),
       create: jest.fn(),
       findUniqueById: jest.fn(),
@@ -406,5 +408,42 @@ describe('CreateTransactionService', () => {
     if (result.isRight()) {
       expect(result.value.createdBy).toBe('author-42');
     }
+  });
+
+  it('passes scoped transactionCreationKeyHash when idempotencyKey is provided', async () => {
+    arrangeSuccessMocks();
+
+    const result = await service.execute(
+      makeRequest({ idempotencyKey: 'idem-tx-1' } as Record<string, unknown>),
+    );
+
+    const expectedHash = createHash('sha256')
+      .update(
+        JSON.stringify(['transaction-create', 'ws-1', 'user-1', 'idem-tx-1']),
+      )
+      .digest('hex');
+
+    expect(result.isRight()).toBe(true);
+    expect(transactionRepository.createWithBalanceUpdate).toHaveBeenCalledWith(
+      expect.any(Transaction),
+      expect.any(Function),
+      { actorId: 'user-1', transactionCreationKeyHash: expectedHash },
+    );
+  });
+
+  it('propagates TransactionCreationAlreadyProcessedError on duplicate idempotencyKey', async () => {
+    arrangeSuccessMocks();
+    transactionRepository.createWithBalanceUpdate.mockResolvedValue(
+      left(new TransactionCreationAlreadyProcessedError()),
+    );
+
+    const result = await service.execute(
+      makeRequest({ idempotencyKey: 'idem-tx-dup' } as Record<string, unknown>),
+    );
+
+    expect(result.isLeft()).toBe(true);
+    expect(result.value).toBeInstanceOf(
+      TransactionCreationAlreadyProcessedError,
+    );
   });
 });

@@ -1,0 +1,24 @@
+name: Dispatch Web Push Notifications
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: push-dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch scheduled web push notifications
+        env:
+          CRON_API_KEY: ${{ secrets.CRON_API_KEY }}
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 45 -X POST \
+            -H "x-api-key: ${CRON_API_KEY}" \
+            https://nomina-be-qico.onrender.com/api/v1/internal/dispatch-push-notifications
