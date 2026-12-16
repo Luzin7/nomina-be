@@ -3,6 +3,20 @@
 Todas as mudanças notáveis da API são documentadas aqui.
 Segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [2.10.0](https://github.com/Luzin7/nomina-be/compare/v2.9.0...v2.10.0) (2026-12-16)
+
+### Features
+
+* add quick batch capture and web push notifications ([af4e003](https://github.com/Luzin7/nomina-be/commit/af4e003cfea13fc0c31315cd98619c457ccfb16d))
+
+### Bug Fixes
+
+* sync lockfile and reduce cognitive complexity ([aa9ab2d](https://github.com/Luzin7/nomina-be/commit/aa9ab2d5f9dc22e4ac5c7bc015b8654280fb9dab))
+
+### Performance Improvements
+
+* harden batch writes, jobs, cache and limits ([beee711](https://github.com/Luzin7/nomina-be/commit/beee7114926a4220b9581ab846a96cda2a6e4b61))
+
 ## [2.9.0](https://github.com/Luzin7/nomina-be/compare/v2.8.1...v2.9.0) (2026-12-01)
 
 ### Features
