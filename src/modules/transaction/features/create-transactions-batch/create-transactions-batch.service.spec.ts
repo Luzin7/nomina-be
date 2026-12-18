@@ -106,7 +106,9 @@ describe('CreateTransactionsBatchService', () => {
     const transactions = {
       createBatchWithBalanceUpdate: jest
         .fn()
-        .mockResolvedValue(right(undefined)),
+        .mockImplementation(async ({ transactions: items }) =>
+          right(items.map((item: { id: string }) => item.id)),
+        ),
     };
     const suggestions = {
       execute: jest.fn().mockResolvedValue(

@@ -369,6 +369,8 @@ export const transactions = pgTable(
     date: timestamp('date', { withTimezone: true, mode: 'date' }).notNull(),
     type: text('type').notNull(),
     status: text('status').notNull(),
+    externalId: text('external_id'),
+    affectsBalance: boolean('affects_balance').notNull().default(true),
     installmentGroupId: text('installment_group_id'),
     installmentNumber: integer('installment_number'),
     installmentCount: integer('installment_count'),
@@ -398,6 +400,9 @@ export const transactions = pgTable(
     }).$onUpdate(() => new Date()),
   },
   (table) => [
+    uniqueIndex('ux_transactions_workspace_account_external_id')
+      .on(table.workspaceId, table.accountId, table.externalId)
+      .where(sql`${table.externalId} IS NOT NULL`),
     index('transactions_workspace_id_status_date_type_idx').on(
       table.workspaceId,
       table.status,

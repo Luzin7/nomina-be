@@ -6,7 +6,7 @@ import { BatchCreationAlreadyProcessedError } from '@modules/transaction/errors/
 import { RolesGuard } from '@providers/auth/guards/Roles.guard';
 import { IdempotencyGuard } from '@providers/auth/guards/Idempotency.guard';
 import { IdempotencyReleaseInterceptor } from '@providers/auth/interceptors/IdempotencyRelease.interceptor';
-import { left } from '@shared/core/errors/Either';
+import { left, right } from '@shared/core/errors/Either';
 import { type Request, type RequestHandler } from 'express';
 import request from 'supertest';
 
@@ -67,6 +67,46 @@ describe('batch route', () => {
         sub: 'user',
         workspaceId: 'ws',
         idempotencyKey: 'key',
+      }),
+    );
+  });
+  it('returns the duplicate count for a fully repeated import', async () => {
+    service.execute.mockResolvedValueOnce(
+      right({
+        transactions: [],
+        categoryResolutions: [],
+        skippedDuplicatesCount: 1,
+      }) as never,
+    );
+    const response = await request(app.getHttpServer())
+      .post('/transaction/batch')
+      .set('Idempotency-Key', 'another')
+      .send({
+        skipBalanceUpdate: true,
+        items: [
+          {
+            accountId: 'dc2a4887-3663-421d-839b-2b35be9ccfec',
+            externalId: ' A ',
+            title: 'x',
+            amount: 100,
+            date: '2026-12-15',
+            type: 'EXPENSE',
+          },
+        ],
+      });
+    expect(response.status).toBe(201);
+    expect(response.body).toEqual({
+      data: {
+        createdCount: 0,
+        skippedDuplicatesCount: 1,
+        transactions: [],
+        categoryResolutions: [],
+      },
+    });
+    expect(service.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipBalanceUpdate: true,
+        items: [expect.objectContaining({ externalId: 'A' })],
       }),
     );
   });
