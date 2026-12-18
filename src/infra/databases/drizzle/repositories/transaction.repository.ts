@@ -307,9 +307,9 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
     keyHash: string;
     workspaceId: string;
     actorId: string;
-  }): Promise<Either<Error, void>> {
+  }): Promise<Either<Error, string[]>> {
     try {
-      await this.drizzle.db.transaction(async (tx) => {
+      const insertedIds = await this.drizzle.db.transaction(async (tx) => {
         await tx.execute(sql`set local lock_timeout = '3s'`);
         await tx.execute(sql`set local statement_timeout = '15s'`);
         const [key] = await tx
@@ -335,13 +335,13 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
           params.transactions,
           params.workspaceId,
         );
-        await this.persistBatchTransactions(tx, {
+        return this.persistBatchTransactions(tx, {
           transactions: params.transactions,
           accounts,
           actorId: params.actorId,
         });
       });
-      return right(undefined);
+      return right(insertedIds);
     } catch (error) {
       if (error instanceof DomainError) return left(error);
       throw error;
@@ -431,25 +431,44 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
       accounts: Map<string, AnyAccount>;
       actorId: string;
     },
-  ): Promise<void> {
-    for (const item of params.transactions) ensureEntityId(item);
-    await tx
+  ): Promise<string[]> {
+    const seen = new Set<string>();
+    const unique = params.transactions.filter((item) => {
+      ensureEntityId(item);
+      if (!item.externalId) return true;
+      const key = JSON.stringify([item.accountId, item.externalId]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const rows = await tx
       .insert(schema.transactions)
-      .values(
-        params.transactions.map((item) => TransactionMapper.toDatabase(item)),
-      );
-
+      .values(unique.map(TransactionMapper.toDatabase))
+      .onConflictDoNothing({
+        target: [
+          schema.transactions.workspaceId,
+          schema.transactions.accountId,
+          schema.transactions.externalId,
+        ],
+        where: isNotNull(schema.transactions.externalId),
+      })
+      .returning({ id: schema.transactions.id });
+    const ids = new Set(rows.map((row) => row.id));
+    const inserted = unique.filter((item) => ids.has(item.id));
+    if (!inserted.length) return [];
     const { netDeltas, movements } = this.collectBatchBalanceMovements(
-      params.transactions,
+      inserted,
       params.accounts,
       params.actorId,
     );
-
-    const applied = await applyBatchBalanceMovements(tx, {
-      netDeltas,
-      movements,
-    });
-    if (!applied) throw new AccountNotFoundError('Conta não encontrada.');
+    if (movements.length) {
+      const applied = await applyBatchBalanceMovements(tx, {
+        netDeltas,
+        movements,
+      });
+      if (!applied) throw new AccountNotFoundError('Conta não encontrada.');
+    }
+    return inserted.map((item) => item.id);
   }
 
   private collectBatchBalanceMovements(

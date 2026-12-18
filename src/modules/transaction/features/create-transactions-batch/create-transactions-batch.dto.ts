@@ -5,6 +5,7 @@ import { z } from 'zod';
 const itemSchema = z
   .object({
     accountId: z.string().uuid(),
+    externalId: z.string().trim().min(1).max(128).nullish(),
     destinationAccountId: z.string().uuid().nullish(),
     categoryId: z.string().uuid().nullish(),
     title: z.string().trim().min(1).max(200),
@@ -18,6 +19,9 @@ const itemSchema = z
     (item) =>
       item.type !== TransactionType.TRANSFER || !!item.destinationAccountId,
   );
-const schema = z.object({ items: z.array(itemSchema).min(1).max(200) });
+const schema = z.object({
+  items: z.array(itemSchema).min(1).max(200),
+  skipBalanceUpdate: z.boolean().default(false),
+});
 export type CreateTransactionsBatchRequest = z.infer<typeof schema>;
 export const CreateTransactionsBatchPipe = new ZodValidationPipe(schema);

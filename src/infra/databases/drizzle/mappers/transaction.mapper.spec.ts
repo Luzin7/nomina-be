@@ -10,6 +10,8 @@ function makeTransactionRow(
   return {
     id: 'tx-1',
     workspaceId: 'ws-1',
+    externalId: null,
+    affectsBalance: true,
     accountId: 'acc-1',
     categoryId: 'cat-1',
     destinationAccountId: null,

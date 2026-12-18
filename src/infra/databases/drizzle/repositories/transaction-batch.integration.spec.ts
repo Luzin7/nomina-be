@@ -3,6 +3,7 @@ import { PushDispatchRepositoryImplementation } from '@infra/databases/drizzle/r
 import { PushPreferenceRepositoryImplementation } from '@infra/databases/drizzle/repositories/push-preference.repository';
 import { PushSubscriptionRepositoryImplementation } from '@infra/databases/drizzle/repositories/push-subscription.repository';
 import { FrequentRepositoryImplementation } from '@infra/databases/drizzle/repositories/frequent.repository';
+import { ReconcileBalancesJobService } from '@modules/transaction/jobs/reconcile-balances/reconcile-balances.service';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 import {
   AccountType,
@@ -15,12 +16,12 @@ import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import * as schema from '@infra/databases/drizzle/schema';
 import { RecurringTransaction } from '@modules/transaction/entities/RecurringTransaction';
 import { Transaction } from '@modules/transaction/entities/Transaction';
+import { right } from '@shared/core/errors/Either';
 import { BatchCreationAlreadyProcessedError } from '@modules/transaction/errors/BatchCreationAlreadyProcessedError';
 import { RecurringCreationAlreadyProcessedError } from '@modules/transaction/errors/RecurringCreationAlreadyProcessedError';
 import { TransactionCreationAlreadyProcessedError } from '@modules/transaction/errors/TransactionCreationAlreadyProcessedError';
 import { RecurringTransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/recurring-transaction.repository';
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
-import { right } from '@shared/core/errors/Either';
 import {
   PostgreSqlContainer,
   StartedPostgreSqlContainer,
@@ -74,6 +75,13 @@ describe('batch persistence', () => {
       name: 'Account',
       type: 'CHECKING',
     });
+    await db.insert(schema.balanceMovements).values({
+      workspaceId,
+      accountId,
+      cause: BalanceMovementCause.OPENING,
+      delta: 0,
+      balanceAfter: 0,
+    });
     await db.insert(schema.categories).values([
       { id: categoryId, workspaceId, name: 'Food', type: 'EXPENSE' },
       {
@@ -120,6 +128,13 @@ describe('batch persistence', () => {
     await db
       .insert(schema.accounts)
       .values({ id: accountId, workspaceId, name: 'Card', type: 'CHECKING' });
+    await db.insert(schema.balanceMovements).values({
+      workspaceId,
+      accountId,
+      cause: BalanceMovementCause.OPENING,
+      delta: 0,
+      balanceAfter: 0,
+    });
     await db.insert(schema.categories).values({
       id: foreignCategory,
       workspaceId: otherWorkspace,
@@ -387,6 +402,146 @@ describe('batch persistence', () => {
     await repository.upsert(second, input(5));
     expect(await repository.count(first)).toBe(4);
     expect(await repository.count(second)).toBe(1);
+  });
+  it('deduplicates external identifiers and preserves balances for historical imports', async () => {
+    const databaseName = `ofx_${randomUUID().replace(/-/g, '')}`;
+    await client.unsafe(`CREATE DATABASE "${databaseName}"`);
+    const uri = new URL(container.getConnectionUri());
+    uri.pathname = `/${databaseName}`;
+    const isolatedClient = postgres(uri.toString(), {
+      onnotice: () => undefined,
+    });
+    const db = drizzle(isolatedClient, { schema });
+    try {
+      await migrate(db, {
+        migrationsFolder: resolve(__dirname, '../../../../../drizzle'),
+      });
+      const repository = new TransactionRepositoryImplementation({
+        db,
+      } as unknown as DrizzleService);
+      const workspaceId = randomUUID();
+      const accountId = randomUUID();
+      const categoryId = randomUUID();
+      await db
+        .insert(schema.workspaces)
+        .values({ id: workspaceId, name: 'OFX' });
+      await db.insert(schema.accounts).values({
+        id: accountId,
+        workspaceId,
+        name: 'Account',
+        type: AccountType.CHECKING,
+        balance: 10000,
+      });
+      await db.insert(schema.categories).values({
+        id: categoryId,
+        workspaceId,
+        name: 'Food',
+        type: TransactionType.EXPENSE,
+      });
+      const create = (externalId: string, affectsBalance = true) =>
+        Transaction.create(
+          {
+            workspaceId,
+            accountId,
+            categoryId,
+            externalId,
+            affectsBalance,
+            title: 'Food',
+            amount: 1000n,
+            date: new Date('2026-12-15T00:00:00Z'),
+            type: TransactionType.EXPENSE,
+            status: TransactionStatus.COMPLETED,
+          },
+          randomUUID(),
+        ).value as Transaction;
+      const batch = async (transactions: Transaction[]) =>
+        repository.createBatchWithBalanceUpdate({
+          transactions,
+          keyHash: randomUUID(),
+          workspaceId,
+          actorId: randomUUID(),
+        });
+      const first = await batch([create('A'), create('A'), create('B')]);
+      expect(first.isRight() && first.value.length).toBe(2);
+      const second = await batch([create('A'), create('C'), create('C')]);
+      expect(second.isRight() && second.value.length).toBe(1);
+      const duplicate = await batch([create('A'), create('B'), create('C')]);
+      expect(duplicate.isRight() && duplicate.value.length).toBe(0);
+      const historical = await batch([create('D', false)]);
+      expect(historical.isRight() && historical.value.length).toBe(1);
+      const [account] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.id, accountId));
+      expect(account.balance).toBe(7000);
+      const movements = await db
+        .select()
+        .from(schema.balanceMovements)
+        .where(eq(schema.balanceMovements.workspaceId, workspaceId));
+      expect(movements).toHaveLength(3);
+      const rows = await db
+        .select()
+        .from(schema.transactions)
+        .where(eq(schema.transactions.workspaceId, workspaceId));
+      expect(rows).toHaveLength(4);
+      expect(rows.find((row) => row.externalId === 'D')?.affectsBalance).toBe(
+        false,
+      );
+      await db.insert(schema.balanceMovements).values({
+        workspaceId,
+        accountId,
+        cause: BalanceMovementCause.OPENING,
+        delta: 10000,
+        balanceAfter: 10000,
+      });
+      const reconciliation = new ReconcileBalancesJobService({
+        db,
+      } as unknown as DrizzleService);
+      expect(await reconciliation.execute()).toEqual({
+        accountsChecked: 1,
+        uncovered: 0,
+        divergences: [],
+      });
+      const historicalId = rows.find((row) => row.externalId === 'D')!.id;
+      const context = { actorId: randomUUID() };
+      expect(
+        (
+          await repository.updateWithBalanceEffect(
+            historicalId,
+            (current) => {
+              current.updateDetails('Updated', null);
+              return right(current);
+            },
+            context,
+          )
+        ).isRight(),
+      ).toBe(true);
+      expect(
+        (
+          await repository.deleteWithBalanceEffect(historicalId, context)
+        ).isRight(),
+      ).toBe(true);
+      const [after] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.id, accountId));
+      expect(after.balance).toBe(7000);
+      expect(await reconciliation.execute()).toEqual({
+        accountsChecked: 1,
+        uncovered: 0,
+        divergences: [],
+      });
+
+      expect(
+        await db
+          .select()
+          .from(schema.balanceMovements)
+          .where(eq(schema.balanceMovements.workspaceId, workspaceId)),
+      ).toHaveLength(4);
+    } finally {
+      await isolatedClient.end({ timeout: 5 });
+      await client.unsafe(`DROP DATABASE "${databaseName}"`);
+    }
   });
   it('persists once and does not change balances on replay', async () => {
     const workspaceId = randomUUID();

@@ -13,4 +13,15 @@ describe('suggestCategoryNameByKeyword', () => {
     expect(suggestCategoryNameByKeyword('IFOOD', 'INCOME')).toBeNull());
   it('returns null for an unknown merchant', () =>
     expect(suggestCategoryNameByKeyword('XYZ', 'EXPENSE')).toBeNull());
+  it.each(['CDB', 'Resgate', 'Aplicação', 'RDB', 'Tesouro', 'Rendimento'])(
+    'recognizes investment %s in both types',
+    (title) => {
+      expect(suggestCategoryNameByKeyword(title, 'EXPENSE')).toBe(
+        'Investimentos',
+      );
+      expect(suggestCategoryNameByKeyword(title, 'INCOME')).toBe(
+        'Investimentos',
+      );
+    },
+  );
 });

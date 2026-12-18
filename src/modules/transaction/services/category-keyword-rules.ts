@@ -20,8 +20,15 @@ export function suggestCategoryNameByKeyword(
   title: string,
   type: string,
 ): string | null {
-  if (type !== 'EXPENSE') return null;
+  if (type !== 'EXPENSE' && type !== 'INCOME') return null;
   const normalized = normaliseMerchant(title);
+  if (
+    ['cdb', 'resgate', 'aplicacao', 'rdb', 'tesouro', 'rendimento'].some(
+      (keyword) => normalized.includes(keyword),
+    )
+  )
+    return 'Investimentos';
+  if (type !== 'EXPENSE') return null;
   return (
     EXPENSE_RULES.find((rule) =>
       rule.keywords.some((keyword) => normalized.includes(keyword)),

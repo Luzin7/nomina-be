@@ -21,6 +21,13 @@ describe('Transaction entity', () => {
     };
   }
 
+  it('does not generate balance effects for historical transactions', () => {
+    const result = Transaction.create(makeProps({ affectsBalance: false }));
+    if (result.isLeft()) throw result.value;
+    expect(result.value.balanceEffects()).toEqual([]);
+    expect(result.value.revertedBalanceEffects()).toEqual([]);
+  });
+
   describe('create()', () => {
     it('should create a valid transaction', () => {
       expect(Transaction.create(makeProps()).isRight()).toBe(true);

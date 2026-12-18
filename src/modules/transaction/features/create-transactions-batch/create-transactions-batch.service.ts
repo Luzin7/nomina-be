@@ -28,7 +28,8 @@ import { Either, left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { createHash, randomUUID } from 'node:crypto';
 
-type Request = CreateTransactionsBatchRequest & {
+type Request = Omit<CreateTransactionsBatchRequest, 'skipBalanceUpdate'> & {
+  skipBalanceUpdate?: boolean;
   workspaceId: string;
   sub: string;
   idempotencyKey: string;
@@ -50,12 +51,14 @@ export class CreateTransactionsBatchService {
     private readonly detection: RecurringSuggestionDetectionDispatcher,
   ) {}
 
-  async execute(
-    request: Request,
-  ): Promise<
+  async execute(request: Request): Promise<
     Either<
       Error,
-      { transactions: Transaction[]; categoryResolutions: Resolution[] }
+      {
+        transactions: Transaction[];
+        categoryResolutions: Resolution[];
+        skippedDuplicatesCount: number;
+      }
     >
   > {
     const validation = await this.validate(request);
@@ -86,6 +89,7 @@ export class CreateTransactionsBatchService {
       const transaction = Transaction.create(
         {
           ...item,
+          affectsBalance: !request.skipBalanceUpdate,
           workspaceId: request.workspaceId,
           categoryId: resolutions[i].categoryId,
           destinationAccountId: item.destinationAccountId ?? null,
@@ -119,21 +123,31 @@ export class CreateTransactionsBatchService {
       actorId: request.sub,
     });
     if (persisted.isLeft()) return left(persisted.value);
+    const insertedIds = new Set(persisted.value);
+    const inserted = transactions.filter((item) => insertedIds.has(item.id));
+    const insertedResolutions = resolutions.filter((_resolution, index) =>
+      insertedIds.has(transactions[index].id),
+    );
     const months = [
       ...new Set(
-        transactions.map((item) =>
+        inserted.map((item) =>
           this.dates.format(item.date, 'YYYY-MM', timezone),
         ),
       ),
     ];
-    await invalidateMonthReads(
-      this.cache,
-      request.workspaceId,
-      months,
-      'create-transaction-batch',
-    );
-    this.detection.notify(request.workspaceId);
-    return right({ transactions, categoryResolutions: resolutions });
+    if (inserted.length)
+      await invalidateMonthReads(
+        this.cache,
+        request.workspaceId,
+        months,
+        'create-transaction-batch',
+      );
+    if (inserted.length) this.detection.notify(request.workspaceId);
+    return right({
+      transactions: inserted,
+      categoryResolutions: insertedResolutions,
+      skippedDuplicatesCount: transactions.length - inserted.length,
+    });
   }
 
   private async accountError(id: string): Promise<Error> {
