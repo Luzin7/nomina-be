@@ -87,7 +87,7 @@ export abstract class TransactionRepository {
     keyHash: string;
     workspaceId: string;
     actorId: string;
-  }): Promise<Either<Error, void>>;
+  }): Promise<Either<Error, string[]>>;
 
   abstract findUniqueById(id: string): Promise<Transaction | null>;
   abstract listTransactionsByWorkspaceId(

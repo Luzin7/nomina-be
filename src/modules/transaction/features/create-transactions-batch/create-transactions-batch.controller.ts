@@ -44,10 +44,12 @@ export class CreateTransactionsBatchController {
       idempotencyKey,
     });
     if (result.isLeft()) return ErrorPresenter.toHTTP(result.value);
-    const { transactions, categoryResolutions } = result.value;
+    const { transactions, categoryResolutions, skippedDuplicatesCount } =
+      result.value;
     return {
       data: {
         createdCount: transactions.length,
+        skippedDuplicatesCount,
         transactions: transactions.map((item) =>
           TransactionPresenter.toHTTP(item),
         ),

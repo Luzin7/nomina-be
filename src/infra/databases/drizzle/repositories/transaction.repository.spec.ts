@@ -119,7 +119,7 @@ type BatchPersister = {
       accounts: Map<string, AnyAccount>;
       actorId: string;
     },
-  ): Promise<void>;
+  ): Promise<string[]>;
 };
 
 function makeCheckingAccount(
@@ -182,6 +182,16 @@ describe('persistBatchTransactions bulk balance movements', () => {
           const existing = insertedByTable.get(table) ?? [];
           existing.push(rows);
           insertedByTable.set(table, existing);
+          if (table === schema.transactions) {
+            const transactionRows = rows as { id: string }[];
+            return {
+              onConflictDoNothing: jest.fn().mockReturnValue({
+                returning: jest
+                  .fn()
+                  .mockResolvedValue(transactionRows.map(({ id }) => ({ id }))),
+              }),
+            };
+          }
           return {
             returning: jest.fn().mockResolvedValue([{ seq: 1 }]),
           };

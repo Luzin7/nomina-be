@@ -13,6 +13,8 @@ export class TransactionMapper {
     return Transaction.restore(
       {
         workspaceId: raw.workspaceId,
+        externalId: raw.externalId,
+        affectsBalance: raw.affectsBalance,
         accountId: raw.accountId,
         categoryId: raw.categoryId,
         destinationAccountId: raw.destinationAccountId ?? null,
@@ -41,6 +43,8 @@ export class TransactionMapper {
     return {
       id: entity.id,
       workspaceId: entity.workspaceId,
+      externalId: entity.externalId,
+      affectsBalance: entity.affectsBalance,
       accountId: entity.accountId,
       categoryId: entity.categoryId,
       destinationAccountId: entity.destinationAccountId,

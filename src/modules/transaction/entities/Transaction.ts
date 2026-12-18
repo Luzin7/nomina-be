@@ -28,6 +28,8 @@ function invertKind(kind: BalanceEffectKind): BalanceEffectKind {
 
 export interface TransactionProps {
   workspaceId: string;
+  externalId: string | null;
+  affectsBalance: boolean;
   accountId: string;
   categoryId: string;
   destinationAccountId: string | null;
@@ -57,6 +59,8 @@ export class Transaction extends AggregateRoot<TransactionProps> {
   static create(
     props: Optional<
       TransactionProps,
+      | 'externalId'
+      | 'affectsBalance'
       | 'createdAt'
       | 'updatedAt'
       | 'status'
@@ -110,6 +114,8 @@ export class Transaction extends AggregateRoot<TransactionProps> {
 
     const transactionProps: TransactionProps = {
       ...props,
+      externalId: props.externalId ?? null,
+      affectsBalance: props.affectsBalance ?? true,
       categoryId: props.categoryId,
       destinationAccountId: props.destinationAccountId ?? null,
       description: props.description ?? null,
@@ -131,6 +137,14 @@ export class Transaction extends AggregateRoot<TransactionProps> {
 
   static restore(props: TransactionProps, id?: string): Transaction {
     return new Transaction(props, id);
+  }
+
+  get externalId(): string | null {
+    return this.props.externalId;
+  }
+
+  get affectsBalance(): boolean {
+    return this.props.affectsBalance;
   }
 
   get workspaceId(): string {
@@ -331,7 +345,11 @@ export class Transaction extends AggregateRoot<TransactionProps> {
   }
 
   private resolveBalanceEffects(reverted: boolean): TransactionBalanceEffect[] {
-    if (this.props.status !== TransactionStatus.COMPLETED) return [];
+    if (
+      !this.props.affectsBalance ||
+      this.props.status !== TransactionStatus.COMPLETED
+    )
+      return [];
 
     const sourceKind: BalanceEffectKind =
       this.props.type === TransactionType.INCOME ? 'income' : 'expense';
