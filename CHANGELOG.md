@@ -3,6 +3,12 @@
 Todas as mudanças notáveis da API são documentadas aqui.
 Segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [2.11.0](https://github.com/Luzin7/nomina-be/compare/v2.10.0...v2.11.0) (2026-12-18)
+
+### Features
+
+* support historical OFX batches and deduplicate bank transactions ([262a90a](https://github.com/Luzin7/nomina-be/commit/262a90a578c09cb388be3331e10725113c62001c))
+
 ## [2.10.0](https://github.com/Luzin7/nomina-be/compare/v2.9.0...v2.10.0) (2026-12-16)
 
 ### Features
