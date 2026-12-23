@@ -40,6 +40,7 @@ describe('category errors', () => {
       allocations: 0,
       recurringRules: 1,
       children: 0,
+      shoppingItems: 0,
     };
 
     const error = new CategoryInUseError(references);
@@ -54,10 +55,12 @@ describe('category errors', () => {
       allocations: 0,
       recurringRules: 1,
       children: 0,
+      shoppingItems: 2,
     }).message;
 
     expect(message).toContain('3 transações');
     expect(message).toContain('1 regra recorrente');
+    expect(message).toContain('2 itens de compra');
     expect(message).not.toContain('alocação');
     expect(message).not.toContain('subcategoria');
     expect(message).toContain('Oculte a categoria');
@@ -69,10 +72,13 @@ describe('category errors', () => {
       allocations: 0,
       recurringRules: 0,
       children: 1,
+      shoppingItems: 1,
     }).message;
 
     expect(message).toContain('1 subcategoria');
     expect(message).not.toContain('1 subcategorias');
+    expect(message).toContain('1 item de compra');
+    expect(message).not.toContain('1 itens de compra');
   });
 
   it('should stay readable when no reference could be counted', () => {
@@ -81,6 +87,7 @@ describe('category errors', () => {
       allocations: 0,
       recurringRules: 0,
       children: 0,
+      shoppingItems: 0,
     }).message;
 
     expect(message).toContain('em uso');

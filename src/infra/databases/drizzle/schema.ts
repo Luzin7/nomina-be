@@ -1070,3 +1070,163 @@ export const notificationDeliveries = pgTable(
     ),
   ],
 );
+
+const shoppingColumns = () => ({
+  id: text('id')
+    .primaryKey()
+    .$default(() => crypto.randomUUID()),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+const shoppingMonth = () => text('month_key').notNull();
+const shoppingUpdatedAt = () =>
+  timestamp('updated_at', { withTimezone: true })
+    .defaultNow()
+    .notNull()
+    .$onUpdate(() => new Date());
+const shoppingCreator = () =>
+  text('created_by').references(() => users.id, { onDelete: 'set null' });
+const shoppingUnit = (column: string) =>
+  text(column)
+    .$type<'un' | 'kg' | 'g' | 'L' | 'mL' | 'pct' | 'cx' | 'dz'>()
+    .notNull();
+
+export const shoppingTrips = pgTable(
+  'shopping_trips',
+  {
+    ...shoppingColumns(),
+    monthKey: shoppingMonth(),
+    title: text('title').notNull(),
+    status: text('status').$type<'OPEN' | 'CLOSED'>().notNull().default('OPEN'),
+    createdBy: shoppingCreator(),
+    updatedAt: shoppingUpdatedAt(),
+  },
+  (t) => [
+    unique('uq_shopping_trips_month').on(t.workspaceId, t.monthKey),
+    check(
+      'chk_shopping_trips_month',
+      sql`${t.monthKey} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`,
+    ),
+    check('chk_shopping_trips_status', sql`${t.status} in ('OPEN','CLOSED')`),
+  ],
+);
+
+export const shoppingProducts = pgTable(
+  'shopping_products',
+  {
+    ...shoppingColumns(),
+    normalizedName: text('normalized_name').notNull(),
+    displayName: text('display_name').notNull(),
+    defaultCategoryId: text('default_category_id').references(
+      () => categories.id,
+      { onDelete: 'set null' },
+    ),
+    lastUnit: shoppingUnit('last_unit'),
+    lastUnitPriceCents: bigint('last_unit_price_cents', { mode: 'number' }),
+    lastPurchasedAt: timestamp('last_purchased_at', { withTimezone: true }),
+    gtin: text('gtin'),
+    updatedAt: shoppingUpdatedAt(),
+  },
+  (t) => [
+    unique('uq_shopping_products_name').on(t.workspaceId, t.normalizedName),
+    uniqueIndex('ux_shopping_products_gtin')
+      .on(t.workspaceId, t.gtin)
+      .where(sql`${t.gtin} IS NOT NULL`),
+    check(
+      'chk_shopping_products_unit',
+      sql`${t.lastUnit} in ('un','kg','g','L','mL','pct','cx','dz')`,
+    ),
+  ],
+);
+
+export const shoppingCheckouts = pgTable(
+  'shopping_checkouts',
+  {
+    ...shoppingColumns(),
+    tripId: text('trip_id')
+      .notNull()
+      .references(() => shoppingTrips.id, { onDelete: 'cascade' }),
+    clientCheckoutId: text('client_checkout_id').notNull(),
+    payloadHash: text('payload_hash').notNull(),
+    transactionId: text('transaction_id')
+      .notNull()
+      .unique()
+      .references(() => transactions.id, { onDelete: 'cascade' }),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    purchasedAt: timestamp('purchased_at', { withTimezone: true }).notNull(),
+    itemsSumCents: bigint('items_sum_cents', { mode: 'number' }).notNull(),
+    totalPaidCents: bigint('total_paid_cents', { mode: 'number' }).notNull(),
+    adjustmentCents: bigint('adjustment_cents', { mode: 'number' }).notNull(),
+    createdBy: shoppingCreator(),
+  },
+  (t) => [
+    unique('uq_shopping_checkouts_client').on(
+      t.workspaceId,
+      t.clientCheckoutId,
+    ),
+    index('idx_shopping_checkouts_trip').on(t.tripId, t.purchasedAt),
+    check(
+      'chk_shopping_checkouts_total',
+      sql`${t.totalPaidCents} > 0 AND ${t.itemsSumCents} >= 0 AND ${t.adjustmentCents} = ${t.totalPaidCents} - ${t.itemsSumCents}`,
+    ),
+  ],
+);
+
+export const shoppingItems = pgTable(
+  'shopping_items',
+  {
+    ...shoppingColumns(),
+    checkoutId: text('checkout_id')
+      .notNull()
+      .references(() => shoppingCheckouts.id, { onDelete: 'cascade' }),
+    productId: text('product_id').references(() => shoppingProducts.id, {
+      onDelete: 'set null',
+    }),
+    nameSnapshot: text('name_snapshot').notNull(),
+    categoryIdSnapshot: text('category_id_snapshot')
+      .notNull()
+      .references(() => categories.id),
+    quantityMilli: bigint('quantity_milli', { mode: 'number' }).notNull(),
+    unit: shoppingUnit('unit'),
+    unitPriceCents: bigint('unit_price_cents', { mode: 'number' }),
+    lineTotalCents: bigint('line_total_cents', { mode: 'number' }),
+  },
+  (t) => [
+    index('idx_shopping_items_checkout').on(t.checkoutId),
+    index('idx_shopping_items_product').on(t.workspaceId, t.productId),
+    check('chk_shopping_items_quantity', sql`${t.quantityMilli} > 0`),
+    check(
+      'chk_shopping_items_unit',
+      sql`${t.unit} in ('un','kg','g','L','mL','pct','cx','dz')`,
+    ),
+  ],
+);
+
+export const shoppingMissingDismissals = pgTable(
+  'shopping_missing_dismissals',
+  {
+    ...shoppingColumns(),
+    monthKey: shoppingMonth(),
+    productId: text('product_id')
+      .notNull()
+      .references(() => shoppingProducts.id, { onDelete: 'cascade' }),
+  },
+  (t) => [
+    unique('uq_shopping_missing_product').on(
+      t.workspaceId,
+      t.monthKey,
+      t.productId,
+    ),
+    check(
+      'chk_shopping_dismissals_month',
+      sql`${t.monthKey} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`,
+    ),
+  ],
+);

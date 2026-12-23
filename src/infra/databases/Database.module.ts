@@ -25,6 +25,7 @@ import { SubscriptionRepository } from '@modules/subscription/repositories/contr
 import { RecurringSuggestionRepository } from '@modules/transaction/repositories/contracts/RecurringSuggestionRepository';
 import { RecurringTransactionRepository } from '@modules/transaction/repositories/contracts/RecurringTransactionRepository';
 import { SpendableRepository } from '@modules/spendable/repositories/contracts/SpendableRepository';
+import { ShoppingRepository } from '@modules/shopping/repositories/contracts/ShoppingRepository';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
 import { AuthSessionsRepository } from '@modules/user/repositories/contracts/auth-session.repository';
 import { RefreshTokensRepository } from '@modules/user/repositories/contracts/refresh-token.repository';
@@ -55,6 +56,7 @@ import { RecurringTransactionRepositoryImplementation } from './drizzle/reposito
 import { RefreshTokenRepositoryImplementation } from './drizzle/repositories/refresh-token.repository';
 import { ReportRepositoryImplementation } from './drizzle/repositories/report.repository';
 import { SpendableRepositoryImplementation } from './drizzle/repositories/spendable.repository';
+import { ShoppingRepositoryImplementation } from './drizzle/repositories/shopping.repository';
 import { SubscriptionRepositoryImplementation } from './drizzle/repositories/subscription.repository';
 import { TransactionRepositoryImplementation } from './drizzle/repositories/transaction.repository';
 import { UserRepositoryImplementation } from './drizzle/repositories/user.repository';
@@ -177,6 +179,10 @@ import { WorkspaceRepositoryImplementation } from './drizzle/repositories/worksp
       provide: SpendableRepository,
       useClass: SpendableRepositoryImplementation,
     },
+    {
+      provide: ShoppingRepository,
+      useClass: ShoppingRepositoryImplementation,
+    },
   ],
   exports: [
     NotificationDeliveryRepository,
@@ -208,6 +214,7 @@ import { WorkspaceRepositoryImplementation } from './drizzle/repositories/worksp
     CardInvoiceRepository,
     CardInvoiceSettlementRepository,
     SpendableRepository,
+    ShoppingRepository,
   ],
 })
 export class DatabaseModule {}
