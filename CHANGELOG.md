@@ -3,6 +3,20 @@
 Todas as mudanças notáveis da API são documentadas aqui.
 Segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [2.12.0](https://github.com/Luzin7/nomina-be/compare/v2.11.0...v2.12.0) (2026-12-24)
+
+### Features
+
+* add shopping mode backend with atomic checkouts and idempotency ([39987c3](https://github.com/Luzin7/nomina-be/commit/39987c3175533f2e67e8f62f86025aff37095fde))
+
+### Bug Fixes
+
+* batch shopping product writes and validate checkout months and budget status ([c3d11f6](https://github.com/Luzin7/nomina-be/commit/c3d11f6c5655915ccaf2fe44b758932cdeca57e1))
+* lock accounts before transactions and restart on account changes ([88e4579](https://github.com/Luzin7/nomina-be/commit/88e4579d2fe049f3a9cdcb64d4f982e02a401461))
+* lock expenses before accounts when attaching shopping checkouts ([f894480](https://github.com/Luzin7/nomina-be/commit/f8944801d749887ec1ef8295130bd4107e206032))
+* refresh account locks on retry and harden shopping queries and request handling ([6bc9284](https://github.com/Luzin7/nomina-be/commit/6bc9284d14e239858971b6de8c77a93b488dc391))
+* scope checkout body limits and lock accounts before attaching expenses ([05f0f33](https://github.com/Luzin7/nomina-be/commit/05f0f331ae37d98d4ef5cf2864c120bb32a4122a))
+
 ## [2.11.0](https://github.com/Luzin7/nomina-be/compare/v2.10.0...v2.11.0) (2026-12-18)
 
 ### Features
