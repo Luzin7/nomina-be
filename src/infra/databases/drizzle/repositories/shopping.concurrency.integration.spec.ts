@@ -1,3 +1,4 @@
+import { fail } from 'node:assert';
 import { randomUUID } from 'node:crypto';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
@@ -9,6 +10,7 @@ import { WorkspaceRepositoryImplementation } from '@infra/databases/drizzle/repo
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
 import {
   ShoppingCheckoutConflictError,
+  ShoppingExistingTransactionInvalidError,
   ShoppingPurchasedMonthMismatchError,
   ShoppingReferenceNotFoundError,
   ShoppingTransactionAlreadyLinkedError,
@@ -17,14 +19,16 @@ import { CreateShoppingCheckoutService } from '@modules/shopping/services/create
 import { GetCurrentShoppingTripService } from '@modules/shopping/services/get-current-shopping-trip.service';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
+import { right } from '@shared/core/errors/Either';
 import {
   PostgreSqlContainer,
   StartedPostgreSqlContainer,
 } from '@testcontainers/postgresql';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import postgres from 'postgres';
 import * as schema from '../schema';
 
@@ -35,6 +39,8 @@ describe('shopping persistence and concurrency', () => {
   let container: StartedPostgreSqlContainer;
   let client: postgres.Sql;
   let db: ReturnType<typeof drizzle<typeof schema>>;
+  let drizzleService: DrizzleService;
+  let transactionRepo: TransactionRepositoryImplementation;
   let shoppingRepo: ShoppingRepositoryImplementation;
   let categoryRepo: CategoryRepositoryImplementation;
   let tripService: GetCurrentShoppingTripService;
@@ -99,13 +105,11 @@ describe('shopping persistence and concurrency', () => {
     db = drizzle(client, { schema });
     await migrate(db, { migrationsFolder: resolve(process.cwd(), 'drizzle') });
 
-    const drizzleService = new DrizzleService(db);
+    drizzleService = new DrizzleService(db);
     shoppingRepo = new ShoppingRepositoryImplementation(drizzleService);
     categoryRepo = new CategoryRepositoryImplementation(drizzleService);
     const accountRepo = new AccountRepositoryImplementation(drizzleService);
-    const transactionRepo = new TransactionRepositoryImplementation(
-      drizzleService,
-    );
+    transactionRepo = new TransactionRepositoryImplementation(drizzleService);
     const cache: CacheProvider = {
       isEnabled: true,
       incrementCounter: async () => 1,
@@ -486,8 +490,7 @@ describe('shopping persistence and concurrency', () => {
     });
   });
 
-  it('creates and attaches concurrently in the same account and month with only one debit', async () => {
-    const ws = await seedWorkspace();
+  const seedExpense = async (ws: Awaited<ReturnType<typeof seedWorkspace>>) => {
     const existingTransactionId = randomUUID();
     await db.insert(schema.transactions).values({
       id: existingTransactionId,
@@ -500,6 +503,96 @@ describe('shopping persistence and concurrency', () => {
       type: 'EXPENSE',
       status: 'COMPLETED',
     });
+    return existingTransactionId;
+  };
+
+  const attachDuringMutation = async (
+    mutate: (id: string, actorId: string) => Promise<void>,
+  ) => {
+    const ws = await seedWorkspace();
+    const existingTransactionId = await seedExpense(ws);
+    const locked = Promise.withResolvers<void>();
+    const mutation = db.transaction(async (tx) => {
+      await tx
+        .select({ id: schema.transactions.id })
+        .from(schema.transactions)
+        .where(eq(schema.transactions.id, existingTransactionId))
+        .for('update');
+      locked.resolve();
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const waiting = await tx.execute(sql`
+          select 1 from pg_locks
+          where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+        `);
+        if (waiting.length > 0) {
+          return drizzleService.runWithin(tx, () =>
+            mutate(existingTransactionId, ws.userId),
+          );
+        }
+        await delay(10);
+      }
+      fail('Checkout did not wait for the expense lock');
+    });
+    const [attached] = await Promise.all([
+      locked.promise.then(() =>
+        checkoutService.execute({
+          ...purchase(ws),
+          existingTransactionId,
+          items: [line('Arroz')],
+        }),
+      ),
+      mutation,
+    ]);
+    const [account] = await db
+      .select()
+      .from(schema.accounts)
+      .where(eq(schema.accounts.id, ws.accountId));
+    return { attached, existingTransactionId, ws, account };
+  };
+
+  it('attaches after a concurrent expense edit without another debit', async () => {
+    const { attached, existingTransactionId, account } =
+      await attachDuringMutation(async (id, actorId) => {
+        const edited = await transactionRepo.updateWithBalanceEffect(
+          id,
+          (current) => {
+            current.updateDetails('Mercado Central', null);
+            return right(current);
+          },
+          { actorId },
+        );
+        if (edited.isLeft()) throw edited.value;
+      });
+    if (attached.isLeft()) throw attached.value;
+    expect(attached.value.transactionId).toBe(existingTransactionId);
+    const expense = await transactionRepo.findUniqueById(existingTransactionId);
+    expect(expense?.title).toBe('Mercado Central');
+    expect(account.balance).toBe(100_000);
+  });
+
+  it('rejects attachment after concurrent expense deletion and refunds once', async () => {
+    const { attached, existingTransactionId, ws, account } =
+      await attachDuringMutation(async (id, actorId) => {
+        const deleted = await transactionRepo.deleteWithBalanceEffect(id, {
+          actorId,
+        });
+        expect(deleted.value).toBe(true);
+      });
+    expect(attached.value).toBeInstanceOf(
+      ShoppingExistingTransactionInvalidError,
+    );
+    expect(
+      await transactionRepo.findUniqueById(existingTransactionId),
+    ).toBeNull();
+    expect(
+      await shoppingRepo.findTripByMonth(ws.workspaceId, '2026-01'),
+    ).toBeNull();
+    expect(account.balance).toBe(100_100);
+  });
+
+  it('creates and attaches concurrently in the same account and month with only one debit', async () => {
+    const ws = await seedWorkspace();
+    const existingTransactionId = await seedExpense(ws);
     const [created, attached] = await Promise.all([
       checkoutService.execute({ ...purchase(ws), items: [line('Arroz')] }),
       checkoutService.execute({
@@ -556,13 +649,17 @@ describe('shopping persistence and concurrency', () => {
       items: [{ name: 'Arroz', quantityMilli: 1000, unit: 'pct' }],
     });
     expect(first.isRight()).toBe(true);
+    const transactionLock = statements.findIndex((query) =>
+      /from "transactions".*for share/i.test(query),
+    );
     const accountLock = statements.findIndex((query) =>
       /from "accounts".*for key share/i.test(query),
     );
     const tripWrite = statements.findIndex((query) =>
       /insert into "shopping_trips"/i.test(query),
     );
-    expect(accountLock).toBeGreaterThanOrEqual(0);
+    expect(transactionLock).toBeGreaterThanOrEqual(0);
+    expect(transactionLock).toBeLessThan(accountLock);
     expect(accountLock).toBeLessThan(tripWrite);
 
     const [account] = await db
