@@ -1,3 +1,10 @@
+import { AccountNotFoundError } from '@modules/account/errors';
+import {
+  TransactionAccountsChangedError,
+  TransactionNotFoundError,
+} from '@modules/transaction/errors';
+import { TransactionStatus } from '@constants/enums';
+import { Transaction } from '@modules/transaction/entities/Transaction';
 import { fail } from 'node:assert';
 import { randomUUID } from 'node:crypto';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
@@ -40,6 +47,7 @@ describe('shopping persistence and concurrency', () => {
   let client: postgres.Sql;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let drizzleService: DrizzleService;
+  let accountRepo: AccountRepositoryImplementation;
   let transactionRepo: TransactionRepositoryImplementation;
   let shoppingRepo: ShoppingRepositoryImplementation;
   let categoryRepo: CategoryRepositoryImplementation;
@@ -108,7 +116,7 @@ describe('shopping persistence and concurrency', () => {
     drizzleService = new DrizzleService(db);
     shoppingRepo = new ShoppingRepositoryImplementation(drizzleService);
     categoryRepo = new CategoryRepositoryImplementation(drizzleService);
-    const accountRepo = new AccountRepositoryImplementation(drizzleService);
+    accountRepo = new AccountRepositoryImplementation(drizzleService);
     transactionRepo = new TransactionRepositoryImplementation(drizzleService);
     const cache: CacheProvider = {
       isEnabled: true,
@@ -506,17 +514,19 @@ describe('shopping persistence and concurrency', () => {
     return existingTransactionId;
   };
 
-  const attachDuringMutation = async (
-    mutate: (id: string, actorId: string) => Promise<void>,
+  type WorkspaceFixture = Awaited<ReturnType<typeof seedWorkspace>>;
+
+  const withAccountContention = async <Owner, Waiter>(
+    accountId: string,
+    owner: () => Promise<Owner>,
+    waiter: () => Promise<Waiter>,
   ) => {
-    const ws = await seedWorkspace();
-    const existingTransactionId = await seedExpense(ws);
     const locked = Promise.withResolvers<void>();
     const mutation = db.transaction(async (tx) => {
       await tx
-        .select({ id: schema.transactions.id })
-        .from(schema.transactions)
-        .where(eq(schema.transactions.id, existingTransactionId))
+        .select({ id: schema.accounts.id })
+        .from(schema.accounts)
+        .where(eq(schema.accounts.id, accountId))
         .for('update');
       locked.resolve();
       for (let attempt = 0; attempt < 100; attempt++) {
@@ -524,35 +534,51 @@ describe('shopping persistence and concurrency', () => {
           select 1 from pg_locks
           where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
         `);
-        if (waiting.length > 0) {
-          return drizzleService.runWithin(tx, () =>
-            mutate(existingTransactionId, ws.userId),
-          );
-        }
+        if (waiting.length > 0) return drizzleService.runWithin(tx, owner);
         await delay(10);
       }
-      fail('Checkout did not wait for the expense lock');
+      fail('Concurrent operation did not wait for the account lock');
     });
-    const [attached] = await Promise.all([
-      locked.promise.then(() =>
+    return Promise.all([mutation, locked.promise.then(waiter)]);
+  };
+
+  const attachDuringMutation = async <Result>(
+    mutate: (id: string, ws: WorkspaceFixture) => Promise<Result>,
+  ) => {
+    const ws = await seedWorkspace();
+    const existingTransactionId = await seedExpense(ws);
+    statements.length = 0;
+    const [result, attached] = await withAccountContention(
+      ws.accountId,
+      () => mutate(existingTransactionId, ws),
+      () =>
         checkoutService.execute({
           ...purchase(ws),
           existingTransactionId,
           items: [line('Arroz')],
         }),
-      ),
-      mutation,
-    ]);
+    );
     const [account] = await db
       .select()
       .from(schema.accounts)
       .where(eq(schema.accounts.id, ws.accountId));
-    return { attached, existingTransactionId, ws, account };
+    return { attached, existingTransactionId, ws, account, result };
+  };
+
+  const expectAccountBeforeTransaction = () => {
+    const account = statements.findIndex((query) =>
+      /from "accounts".*order by .*for update/i.test(query),
+    );
+    const expense = statements.findIndex((query) =>
+      /from "transactions".*for update/i.test(query),
+    );
+    expect(account).toBeGreaterThanOrEqual(0);
+    expect(account).toBeLessThan(expense);
   };
 
   it('attaches after a concurrent expense edit without another debit', async () => {
     const { attached, existingTransactionId, account } =
-      await attachDuringMutation(async (id, actorId) => {
+      await attachDuringMutation(async (id, { userId: actorId }) => {
         const edited = await transactionRepo.updateWithBalanceEffect(
           id,
           (current) => {
@@ -566,13 +592,14 @@ describe('shopping persistence and concurrency', () => {
     if (attached.isLeft()) throw attached.value;
     expect(attached.value.transactionId).toBe(existingTransactionId);
     const expense = await transactionRepo.findUniqueById(existingTransactionId);
+    expectAccountBeforeTransaction();
     expect(expense?.title).toBe('Mercado Central');
     expect(account.balance).toBe(100_000);
   });
 
   it('rejects attachment after concurrent expense deletion and refunds once', async () => {
     const { attached, existingTransactionId, ws, account } =
-      await attachDuringMutation(async (id, actorId) => {
+      await attachDuringMutation(async (id, { userId: actorId }) => {
         const deleted = await transactionRepo.deleteWithBalanceEffect(id, {
           actorId,
         });
@@ -587,20 +614,60 @@ describe('shopping persistence and concurrency', () => {
     expect(
       await shoppingRepo.findTripByMonth(ws.workspaceId, '2026-01'),
     ).toBeNull();
+    expectAccountBeforeTransaction();
+    expect(account.balance).toBe(100_100);
+  });
+
+  it('rejects attachment after a concurrent account cascade', async () => {
+    const { attached, existingTransactionId, ws, account } =
+      await attachDuringMutation((_, workspace) =>
+        accountRepo.delete(workspace.accountId),
+      );
+    expect(attached.value).toBeInstanceOf(
+      ShoppingExistingTransactionInvalidError,
+    );
+    expect(account).toBeUndefined();
+    expect(
+      await transactionRepo.findUniqueById(existingTransactionId),
+    ).toBeNull();
+    expect(
+      await shoppingRepo.findTripByMonth(ws.workspaceId, '2026-01'),
+    ).toBeNull();
+  });
+
+  it('revalidates the expense after a concurrent status change', async () => {
+    const { attached, result, account } = await attachDuringMutation(
+      (transactionId, ws) =>
+        transactionRepo.updateStatusWithBalanceEffect(
+          {
+            transactionId,
+            workspaceId: ws.workspaceId,
+            status: TransactionStatus.PENDING,
+          },
+          { actorId: ws.userId },
+        ),
+    );
+    if (result.isLeft()) throw result.value;
+    expectAccountBeforeTransaction();
+    expect(attached.value).toBeInstanceOf(
+      ShoppingExistingTransactionInvalidError,
+    );
     expect(account.balance).toBe(100_100);
   });
 
   it('creates and attaches concurrently in the same account and month with only one debit', async () => {
-    const ws = await seedWorkspace();
-    const existingTransactionId = await seedExpense(ws);
-    const [created, attached] = await Promise.all([
-      checkoutService.execute({ ...purchase(ws), items: [line('Arroz')] }),
+    const {
+      result: created,
+      attached,
+      existingTransactionId,
+      ws,
+      account,
+    } = await attachDuringMutation((_, workspace) =>
       checkoutService.execute({
-        ...purchase(ws),
-        existingTransactionId,
+        ...purchase(workspace),
         items: [line('Arroz')],
       }),
-    ]);
+    );
     if (created.isLeft()) throw created.value;
     if (attached.isLeft()) throw attached.value;
     expect(attached.value.transactionId).toBe(existingTransactionId);
@@ -612,11 +679,139 @@ describe('shopping persistence and concurrency', () => {
         created.value.tripId,
       ),
     ).toHaveLength(2);
-    const [account] = await db
-      .select()
-      .from(schema.accounts)
-      .where(eq(schema.accounts.id, ws.accountId));
     expect(account.balance).toBe(99_900);
+  });
+
+  const addAccount = async (ws: WorkspaceFixture) => {
+    const [row] = await db
+      .insert(schema.accounts)
+      .values({
+        id: randomUUID(),
+        workspaceId: ws.workspaceId,
+        name: randomUUID(),
+        type: 'CHECKING',
+        balance: 100_000,
+      })
+      .returning();
+    return row.id;
+  };
+
+  const moveExpense = (
+    current: Transaction,
+    accountId: string,
+    destinationAccountId?: string,
+  ) =>
+    Transaction.create(
+      {
+        workspaceId: current.workspaceId,
+        accountId,
+        destinationAccountId,
+        categoryId: current.categoryId,
+        title: current.title,
+        amount: current.amount,
+        date: current.date,
+        status: current.status,
+        type: destinationAccountId ? 'TRANSFER' : 'EXPENSE',
+      },
+      current.id,
+    );
+
+  it('restarts with the full ordered account set before converting an expense to a transfer', async () => {
+    const ws = await seedWorkspace();
+    const id = await seedExpense(ws);
+    const source = await addAccount(ws);
+    const destination = await addAccount(ws);
+    statements.length = 0;
+    const updated = await transactionRepo.updateWithBalanceEffect(
+      id,
+      (current) => moveExpense(current, source, destination),
+      { actorId: ws.userId },
+    );
+    if (updated.isLeft()) throw updated.value;
+    expect(
+      statements.filter((query) =>
+        /from "accounts".*order by .*for update/i.test(query),
+      ),
+    ).toHaveLength(2);
+    expect((await accountRepo.findById(ws.accountId))?.balance).toBe(100_100n);
+    expect((await accountRepo.findById(source))?.balance).toBe(99_900n);
+    expect((await accountRepo.findById(destination))?.balance).toBe(100_100n);
+  });
+
+  it('restarts deletion when the expense moves while waiting for its original account', async () => {
+    const ws = await seedWorkspace();
+    const id = await seedExpense(ws);
+    const target = await addAccount(ws);
+    const context = { actorId: ws.userId };
+    const [moved, deleted] = await withAccountContention(
+      ws.accountId,
+      () =>
+        transactionRepo.updateWithBalanceEffect(
+          id,
+          (current) => moveExpense(current, target),
+          context,
+        ),
+      () => transactionRepo.deleteWithBalanceEffect(id, context),
+    );
+    if (moved.isLeft()) throw moved.value;
+    expect(deleted.value).toBe(true);
+    expect(await transactionRepo.findUniqueById(id)).toBeNull();
+    expect((await accountRepo.findById(ws.accountId))?.balance).toBe(100_100n);
+    expect((await accountRepo.findById(target))?.balance).toBe(100_000n);
+  });
+
+  it('rejects a missing destination before applying any balance delta', async () => {
+    const ws = await seedWorkspace();
+    const id = await seedExpense(ws);
+    const destination = randomUUID();
+    const updated = await transactionRepo.updateWithBalanceEffect(
+      id,
+      (current) => moveExpense(current, ws.accountId, destination),
+      { actorId: ws.userId },
+    );
+    expect(updated.value).toBeInstanceOf(AccountNotFoundError);
+    expect((await accountRepo.findById(ws.accountId))?.balance).toBe(100_000n);
+    expect((await transactionRepo.findUniqueById(id))?.type).toBe('EXPENSE');
+  });
+
+  it('skips the account lock when the expense no longer exists', async () => {
+    const ws = await seedWorkspace();
+    const id = randomUUID();
+    statements.length = 0;
+    const deleted = await transactionRepo.deleteWithBalanceEffect(id, {
+      actorId: ws.userId,
+    });
+    expect(deleted.value).toBeInstanceOf(TransactionNotFoundError);
+    expect(
+      statements.filter((query) => /for update/i.test(query)),
+    ).toHaveLength(0);
+  });
+
+  it('stops after three changing account sets without applying a balance delta', async () => {
+    const ws = await seedWorkspace();
+    const id = await seedExpense(ws);
+    const targets = [
+      await addAccount(ws),
+      await addAccount(ws),
+      await addAccount(ws),
+    ];
+    const mutate = jest.fn((current: Transaction) =>
+      moveExpense(current, targets.shift() ?? ws.accountId),
+    );
+    const updated = await transactionRepo.updateWithBalanceEffect(id, mutate, {
+      actorId: ws.userId,
+    });
+    expect(mutate).toHaveBeenCalledTimes(3);
+    expect(updated.value).toBeInstanceOf(TransactionAccountsChangedError);
+    expect((await transactionRepo.findUniqueById(id))?.accountId).toBe(
+      ws.accountId,
+    );
+    expect(
+      await db
+        .select()
+        .from(schema.balanceMovements)
+        .where(eq(schema.balanceMovements.workspaceId, ws.workspaceId)),
+    ).toHaveLength(0);
   });
 
   it('attaches existing expense once without new debit and rejects second link', async () => {
@@ -658,9 +853,9 @@ describe('shopping persistence and concurrency', () => {
     const tripWrite = statements.findIndex((query) =>
       /insert into "shopping_trips"/i.test(query),
     );
-    expect(transactionLock).toBeGreaterThanOrEqual(0);
-    expect(transactionLock).toBeLessThan(accountLock);
-    expect(accountLock).toBeLessThan(tripWrite);
+    expect(accountLock).toBeGreaterThanOrEqual(0);
+    expect(accountLock).toBeLessThan(transactionLock);
+    expect(transactionLock).toBeLessThan(tripWrite);
 
     const [account] = await db
       .select()

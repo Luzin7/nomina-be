@@ -588,6 +588,18 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
     accountId: string,
     transactionId: string,
   ): Promise<ExistingTransactionRef | null> {
+    const [account] = await this.drizzle.db
+      .select({ id: schema.accounts.id })
+      .from(schema.accounts)
+      .where(
+        and(
+          eq(schema.accounts.workspaceId, workspaceId),
+          eq(schema.accounts.id, accountId),
+        ),
+      )
+      .for('key share');
+    if (account === undefined) return null;
+
     const [transaction] = await this.drizzle.db
       .select({
         id: schema.transactions.id,
@@ -610,18 +622,6 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
       .for('share')
       .limit(1);
     if (transaction === undefined) return null;
-
-    const [account] = await this.drizzle.db
-      .select({ id: schema.accounts.id })
-      .from(schema.accounts)
-      .where(
-        and(
-          eq(schema.accounts.workspaceId, workspaceId),
-          eq(schema.accounts.id, accountId),
-        ),
-      )
-      .for('key share');
-    if (account === undefined) return null;
 
     return { ...transaction, amount: BigInt(transaction.amount) };
   }
