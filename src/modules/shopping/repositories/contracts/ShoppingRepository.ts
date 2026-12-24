@@ -216,6 +216,7 @@ export abstract class ShoppingRepository {
 
   abstract findExistingTransactionForAttach(
     workspaceId: string,
+    accountId: string,
     transactionId: string,
   ): Promise<ExistingTransactionRef | null>;
 

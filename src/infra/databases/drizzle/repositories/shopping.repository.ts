@@ -585,8 +585,21 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
 
   async findExistingTransactionForAttach(
     workspaceId: string,
+    accountId: string,
     transactionId: string,
   ): Promise<ExistingTransactionRef | null> {
+    const [account] = await this.drizzle.db
+      .select({ id: schema.accounts.id })
+      .from(schema.accounts)
+      .where(
+        and(
+          eq(schema.accounts.workspaceId, workspaceId),
+          eq(schema.accounts.id, accountId),
+        ),
+      )
+      .for('key share');
+    if (account === undefined) return null;
+
     const [transaction] = await this.drizzle.db
       .select({
         id: schema.transactions.id,
@@ -602,6 +615,7 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
       .where(
         and(
           eq(schema.transactions.id, transactionId),
+          eq(schema.transactions.accountId, accountId),
           eq(schema.transactions.workspaceId, workspaceId),
         ),
       )
@@ -769,12 +783,12 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
     return new Map(rows.map((row) => [row.normalizedName, row.id]));
   }
 
-  private async insertProducts(
+  private insertProducts(
     input: PersistShoppingCheckoutInput,
     names: string[],
     byName: ProductTargets,
   ) {
-    if (names.length === 0) return [];
+    if (names.length === 0) return Promise.resolve([]);
     const rows = names.map((normalizedName) => {
       const item = byName.get(normalizedName);
       if (item === undefined) throw new ShoppingReferenceNotFoundError();

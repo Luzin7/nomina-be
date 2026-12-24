@@ -339,12 +339,11 @@ describe('shopping persistence and concurrency', () => {
     expect(
       statements.filter((query) =>
         /insert into "shopping_products"/i.test(query),
-      ).length,
-    ).toBe(1);
+      ),
+    ).toHaveLength(1);
     expect(
-      statements.filter((query) => /insert into "shopping_items"/i.test(query))
-        .length,
-    ).toBe(1);
+      statements.filter((query) => /insert into "shopping_items"/i.test(query)),
+    ).toHaveLength(1);
     statements.length = 0;
     const second = await checkoutService.execute({
       ...purchase(ws),
@@ -359,9 +358,8 @@ describe('shopping persistence and concurrency', () => {
       first.value.items.map((item) => item.productId),
     );
     expect(
-      statements.filter((query) => /update "?shopping_products"?/i.test(query))
-        .length,
-    ).toBe(1);
+      statements.filter((query) => /update "?shopping_products"?/i.test(query)),
+    ).toHaveLength(1);
     expect(
       statements.filter((query) => /from "?shopping_products"?/i.test(query))
         .length,
@@ -488,6 +486,46 @@ describe('shopping persistence and concurrency', () => {
     });
   });
 
+  it('creates and attaches concurrently in the same account and month with only one debit', async () => {
+    const ws = await seedWorkspace();
+    const existingTransactionId = randomUUID();
+    await db.insert(schema.transactions).values({
+      id: existingTransactionId,
+      workspaceId: ws.workspaceId,
+      accountId: ws.accountId,
+      categoryId: ws.supermercadoId,
+      title: 'Mercado',
+      amount: 100,
+      date: new Date('2026-01-15T12:00:00Z'),
+      type: 'EXPENSE',
+      status: 'COMPLETED',
+    });
+    const [created, attached] = await Promise.all([
+      checkoutService.execute({ ...purchase(ws), items: [line('Arroz')] }),
+      checkoutService.execute({
+        ...purchase(ws),
+        existingTransactionId,
+        items: [line('Arroz')],
+      }),
+    ]);
+    if (created.isLeft()) throw created.value;
+    if (attached.isLeft()) throw attached.value;
+    expect(attached.value.transactionId).toBe(existingTransactionId);
+    expect(created.value.transactionId).not.toBe(existingTransactionId);
+    expect(attached.value.tripId).toBe(created.value.tripId);
+    expect(
+      await shoppingRepo.findCheckoutsByTrip(
+        ws.workspaceId,
+        created.value.tripId,
+      ),
+    ).toHaveLength(2);
+    const [account] = await db
+      .select()
+      .from(schema.accounts)
+      .where(eq(schema.accounts.id, ws.accountId));
+    expect(account.balance).toBe(99_900);
+  });
+
   it('attaches existing expense once without new debit and rejects second link', async () => {
     const { workspaceId, userId, accountId, supermercadoId } =
       await seedWorkspace();
@@ -505,6 +543,7 @@ describe('shopping persistence and concurrency', () => {
       affectsBalance: true,
     });
 
+    statements.length = 0;
     const first = await checkoutService.execute({
       workspaceId,
       sub: userId,
@@ -517,6 +556,14 @@ describe('shopping persistence and concurrency', () => {
       items: [{ name: 'Arroz', quantityMilli: 1000, unit: 'pct' }],
     });
     expect(first.isRight()).toBe(true);
+    const accountLock = statements.findIndex((query) =>
+      /from "accounts".*for key share/i.test(query),
+    );
+    const tripWrite = statements.findIndex((query) =>
+      /insert into "shopping_trips"/i.test(query),
+    );
+    expect(accountLock).toBeGreaterThanOrEqual(0);
+    expect(accountLock).toBeLessThan(tripWrite);
 
     const [account] = await db
       .select()

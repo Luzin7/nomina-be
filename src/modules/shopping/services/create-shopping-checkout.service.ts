@@ -299,6 +299,7 @@ export class CreateShoppingCheckoutService implements Service<
           const transaction =
             await this.shoppingRepository.findExistingTransactionForAttach(
               persistBase.workspaceId,
+              persistBase.accountId,
               existingTransactionId,
             );
           if (

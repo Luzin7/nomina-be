@@ -1,17 +1,12 @@
 import { HttpException, HttpStatus, Logger } from '@nestjs/common';
-import type { ArgumentsHost } from '@nestjs/common/interfaces/features/arguments-host.interface';
+import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
 import { AllExceptionsFilter } from './AllExceptions.filter';
 
 function makeHost() {
   const json = jest.fn();
   const status = jest.fn().mockReturnValue({ json });
 
-  const host = {
-    switchToHttp: () => ({
-      getResponse: () => ({ status }),
-      getRequest: () => ({ url: '/accounts' }),
-    }),
-  } as unknown as ArgumentsHost;
+  const host = new ExecutionContextHost([{ url: '/accounts' }, { status }]);
 
   return { host, status, json };
 }
@@ -71,6 +66,32 @@ describe('AllExceptionsFilter', () => {
       path: '/accounts',
     });
   });
+
+  it.each([
+    [{ status: 413 }, 413],
+    [{ statusCode: 413 }, 413],
+    [{ type: 'entity.too.large' }, 413],
+    [{ type: 'entity.parse.failed' }, 400],
+    [{ type: 'encoding.unsupported' }, 415],
+    [{ type: 'stream.not.readable', status: 500 }, 500],
+  ] as const)(
+    'maps parser error %j to %i without exposing the request',
+    (fields, expected) => {
+      const { host, status, json } = makeHost();
+      filter.catch(
+        Object.assign(new Error('private content'), fields, {
+          body: 'private content',
+        }),
+        host,
+      );
+      expect(status).toHaveBeenCalledWith(expected);
+      expect(json).toHaveBeenCalledWith({
+        statusCode: expected,
+        message: expect.not.stringContaining('private content'),
+        path: '/accounts',
+      });
+    },
+  );
 
   it('should map a plain Error to 500', () => {
     const { host, status, json } = makeHost();
