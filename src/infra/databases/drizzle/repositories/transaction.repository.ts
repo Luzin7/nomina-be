@@ -689,6 +689,7 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         const mutated = mutate(current);
         if (mutated.isLeft()) throw mutated.value;
         const next = mutated.value;
+        targets.clear();
         targets.add(next.accountId);
         if (next.destinationAccountId) targets.add(next.destinationAccountId);
         if ([...targets].some((id) => accounts.get(id) === undefined)) {

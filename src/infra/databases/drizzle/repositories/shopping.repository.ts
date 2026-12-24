@@ -457,6 +457,26 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
       const hasEnoughHistory = (historyRow?.monthsWithCheckouts ?? 0) >= 2;
       if (!hasEnoughHistory) return { items: [], hasEnoughHistory: false };
 
+      const purchased = db
+        .selectDistinct({ productId: schema.shoppingItems.productId })
+        .from(schema.shoppingItems)
+        .innerJoin(
+          schema.shoppingCheckouts,
+          eq(schema.shoppingCheckouts.id, schema.shoppingItems.checkoutId),
+        )
+        .innerJoin(
+          schema.shoppingTrips,
+          eq(schema.shoppingTrips.id, schema.shoppingCheckouts.tripId),
+        )
+        .where(
+          and(
+            eq(schema.shoppingItems.workspaceId, workspaceId),
+            eq(schema.shoppingTrips.workspaceId, workspaceId),
+            eq(schema.shoppingTrips.monthKey, monthKey),
+          ),
+        )
+        .as('purchased');
+      const dismissals = schema.shoppingMissingDismissals;
       const items = await db
         .select({
           productId: schema.shoppingProducts.id,
@@ -483,26 +503,21 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
           schema.shoppingTrips,
           eq(schema.shoppingTrips.id, schema.shoppingCheckouts.tripId),
         )
+        .leftJoin(purchased, eq(purchased.productId, products.id))
+        .leftJoin(
+          dismissals,
+          and(
+            eq(dismissals.workspaceId, workspaceId),
+            eq(dismissals.monthKey, monthKey),
+            eq(dismissals.productId, products.id),
+          ),
+        )
         .where(
           and(
-            eq(schema.shoppingProducts.workspaceId, workspaceId),
+            eq(products.workspaceId, workspaceId),
             inArray(schema.shoppingTrips.monthKey, previousMonthKeys),
-            sql`NOT EXISTS (
-              SELECT 1
-              FROM shopping_items si
-              INNER JOIN shopping_checkouts sc ON sc.id = si.checkout_id
-              INNER JOIN shopping_trips st ON st.id = sc.trip_id
-              WHERE si.workspace_id = ${workspaceId}
-                AND si.product_id = ${schema.shoppingProducts.id}
-                AND st.month_key = ${monthKey}
-            )`,
-            sql`NOT EXISTS (
-              SELECT 1
-              FROM shopping_missing_dismissals smd
-              WHERE smd.workspace_id = ${workspaceId}
-                AND smd.month_key = ${monthKey}
-                AND smd.product_id = ${schema.shoppingProducts.id}
-            )`,
+            isNull(purchased.productId),
+            isNull(dismissals.productId),
           ),
         )
         .groupBy(schema.shoppingProducts.id)
@@ -549,6 +564,7 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
         and(
           eq(schema.categories.workspaceId, workspaceId),
           eq(schema.categories.name, SUPERMERCADO_CATEGORY_NAME),
+          eq(schema.categories.isHidden, false),
           eq(schema.categories.type, 'EXPENSE'),
           isNull(schema.categories.parentId),
         ),

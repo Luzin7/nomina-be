@@ -16,6 +16,7 @@ import { ShoppingRepositoryImplementation } from '@infra/databases/drizzle/repos
 import { WorkspaceRepositoryImplementation } from '@infra/databases/drizzle/repositories/workspace.repository';
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
 import {
+  ShoppingCategoryRequiredError,
   ShoppingCheckoutConflictError,
   ShoppingExistingTransactionInvalidError,
   ShoppingPurchasedMonthMismatchError,
@@ -43,6 +44,7 @@ jest.setTimeout(90000);
 
 describe('shopping persistence and concurrency', () => {
   const statements: string[] = [];
+  const accountLocks: unknown[][] = [];
   let container: StartedPostgreSqlContainer;
   let client: postgres.Sql;
   let db: ReturnType<typeof drizzle<typeof schema>>;
@@ -105,7 +107,10 @@ describe('shopping persistence and concurrency', () => {
       .start();
     client = postgres(container.getConnectionUri(), {
       max: 8,
-      debug: (_, query) => {
+      debug: (_, query, parameters) => {
+        if (/from "accounts".*order by .*for update/i.test(query)) {
+          accountLocks.push([...parameters]);
+        }
         statements.push(query);
       },
       onnotice: () => undefined,
@@ -296,6 +301,28 @@ describe('shopping persistence and concurrency', () => {
       supermercadoBudgetStatus: 'category_missing',
       supermercadoBudget: null,
     });
+  });
+
+  it('treats a hidden supermarket root as missing for both budget and checkout', async () => {
+    const ws = await seedWorkspace();
+    await db
+      .update(schema.categories)
+      .set({ isHidden: true })
+      .where(eq(schema.categories.id, ws.supermercadoId));
+    const trip = await tripService.execute({
+      workspaceId: ws.workspaceId,
+      monthKey: '2026-01',
+    });
+    expect(trip.value).toMatchObject({
+      supermercadoBudgetStatus: 'category_missing',
+      supermercadoBudget: null,
+    });
+    const checkout = await checkoutService.execute({
+      ...purchase(ws),
+      items: [line('Leite')],
+    });
+    expect(checkout.value).toBeInstanceOf(ShoppingCategoryRequiredError);
+    expect((await accountRepo.findById(ws.accountId))?.balance).toBe(100_000n);
   });
 
   it('checks the attached expense month at the Recife midnight boundary', async () => {
@@ -787,6 +814,30 @@ describe('shopping persistence and concurrency', () => {
     ).toHaveLength(0);
   });
 
+  it('drops an abandoned transfer destination from the next lock set', async () => {
+    const ws = await seedWorkspace();
+    const id = await seedExpense(ws);
+    const abandoned = await addAccount(ws);
+    const destination = await addAccount(ws);
+    const choices = [abandoned, destination];
+    accountLocks.length = 0;
+    const result = await transactionRepo.updateWithBalanceEffect(
+      id,
+      (current) =>
+        moveExpense(current, ws.accountId, choices.shift() ?? destination),
+      { actorId: ws.userId },
+    );
+    if (result.isLeft()) throw result.value;
+    expect(result.value.destinationAccountId).toBe(destination);
+    expect(accountLocks).toEqual([
+      [ws.accountId],
+      expect.arrayContaining([ws.accountId, abandoned]),
+      expect.arrayContaining([ws.accountId, destination]),
+    ]);
+    expect(accountLocks[2]).toHaveLength(2);
+    expect((await accountRepo.findById(abandoned))?.balance).toBe(100_000n);
+  });
+
   it('stops after three changing account sets without applying a balance delta', async () => {
     const ws = await seedWorkspace();
     const id = await seedExpense(ws);
@@ -983,6 +1034,55 @@ describe('shopping persistence and concurrency', () => {
     expect(history.map((entry) => entry.monthKey)).toEqual([
       '2025-12',
       '2025-11',
+    ]);
+  });
+
+  it('counts distinct months and excludes purchases and dismissals only for the requested month', async () => {
+    const ws = await seedWorkspace();
+    const buy = async (monthKey: string, names: string[]) => {
+      const checkout = await checkoutService.execute({
+        ...purchase(ws),
+        monthKey,
+        purchasedAt: `${monthKey}-15`,
+        items: names.map((name) => line(name)),
+        totalPaidCents: names.length * 100,
+      });
+      if (checkout.isLeft()) throw checkout.value;
+    };
+    const history = ['2025-12', '2025-11', '2025-10'];
+    const missing = () =>
+      shoppingRepo.findMissingProducts(ws.workspaceId, '2026-01', history);
+    await buy('2025-10', ['Café', 'Óleo', 'Leite', 'Pão', 'Ovos', 'Ovos']);
+    expect(await missing()).toEqual({ items: [], hasEnoughHistory: false });
+    await buy('2025-11', ['Café', 'Óleo', 'Leite', 'Pão']);
+    await buy('2025-12', ['Café', 'Óleo', 'Leite']);
+    await buy('2026-01', ['Óleo', 'Óleo']);
+    const [milk] = await shoppingRepo.searchProducts(
+      ws.workspaceId,
+      'leite',
+      1,
+    );
+    const [bread] = await shoppingRepo.searchProducts(ws.workspaceId, 'pao', 1);
+    await shoppingRepo.dismissMissingProduct(
+      ws.workspaceId,
+      '2026-01',
+      milk.id,
+    );
+    await shoppingRepo.dismissMissingProduct(
+      ws.workspaceId,
+      '2025-12',
+      bread.id,
+    );
+    const result = await missing();
+    expect(result.hasEnoughHistory).toBe(true);
+    expect(
+      result.items.map(({ displayName, monthsCount }) => [
+        displayName,
+        monthsCount,
+      ]),
+    ).toEqual([
+      ['Café', 3],
+      ['Pão', 2],
     ]);
   });
 

@@ -27,19 +27,25 @@ function bodyErrorStatus(error: unknown): number | undefined {
   }
 }
 
+function bodyErrorMessage(statusCode: number): string {
+  if (statusCode === 403) return 'Falha na verificação da requisição.';
+  if (statusCode === 413) {
+    return 'O conteúdo enviado excede o limite permitido.';
+  }
+  return 'O conteúdo da requisição é inválido.';
+}
+
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger('ExceptionsFilter');
 
-  @SentryExceptionCaptured()
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
-    this.logCauseChain(exception);
-
     if (exception instanceof HttpException) {
+      this.logCauseChain(exception);
       const status = exception.getStatus();
       response.status(status).json(exception.getResponse());
       return;
@@ -49,14 +55,21 @@ export class AllExceptionsFilter implements ExceptionFilter {
     if (statusCode !== undefined) {
       response.status(statusCode).json({
         statusCode,
-        message:
-          statusCode === 413
-            ? 'O conteúdo enviado excede o limite permitido.'
-            : 'O conteúdo da requisição é inválido.',
+        message: bodyErrorMessage(statusCode),
         path: request.path ?? request.url,
       });
       return;
     }
+
+    this.handleUnexpected(exception, host);
+  }
+
+  @SentryExceptionCaptured()
+  private handleUnexpected(exception: unknown, host: ArgumentsHost): void {
+    const ctx = host.switchToHttp();
+    const response = ctx.getResponse<Response>();
+    const request = ctx.getRequest<Request>();
+    this.logCauseChain(exception);
 
     if (this.isPostgresTimeout(exception)) {
       response.status(503).json({

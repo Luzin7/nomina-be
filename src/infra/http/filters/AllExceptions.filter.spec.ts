@@ -93,6 +93,23 @@ describe('AllExceptionsFilter', () => {
     },
   );
 
+  it('returns a safe verification message for a rejected request body', () => {
+    const { host, status, json } = makeHost();
+    const error = Object.assign(new Error('private content'), {
+      type: 'entity.verify.failed',
+      body: 'private content',
+      cause: new Error('private content'),
+    });
+    filter.catch(error, host);
+    expect(status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+    expect(json).toHaveBeenCalledWith({
+      statusCode: 403,
+      message: 'Falha na verificação da requisição.',
+      path: '/accounts',
+    });
+    expect(Logger.prototype.error).not.toHaveBeenCalled();
+  });
+
   it('should map a plain Error to 500', () => {
     const { host, status, json } = makeHost();
 
