@@ -80,6 +80,7 @@ const NO_REFERENCES = {
   allocations: 0,
   recurringRules: 0,
   children: 0,
+  shoppingItems: 0,
 };
 
 describe('DeleteCategoryService', () => {

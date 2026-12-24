@@ -6,23 +6,70 @@ import { Request, Response } from 'express';
 const POSTGRES_TIMEOUT_CODES = ['55P03', '57014', '40P01'];
 const MAX_CAUSE_DEPTH = 5;
 
+const BODY_ERROR_STATUS = new Map<string, number>([
+  ['entity.too.large', 413],
+  ['parameters.too.many', 413],
+  ['entity.parse.failed', 400],
+  ['request.aborted', 400],
+  ['request.size.invalid', 400],
+  ['querystring.parse.rangeError', 400],
+  ['entity.verify.failed', 403],
+  ['charset.unsupported', 415],
+  ['encoding.unsupported', 415],
+]);
+
+function bodyErrorStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return;
+  if ('status' in error && error.status === 413) return 413;
+  if ('statusCode' in error && error.statusCode === 413) return 413;
+  if ('type' in error && typeof error.type === 'string') {
+    return BODY_ERROR_STATUS.get(error.type);
+  }
+}
+
+function bodyErrorMessage(statusCode: number): string {
+  if (statusCode === 403) return 'Falha na verificação da requisição.';
+  if (statusCode === 413) {
+    return 'O conteúdo enviado excede o limite permitido.';
+  }
+  return 'O conteúdo da requisição é inválido.';
+}
+
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger('ExceptionsFilter');
 
-  @SentryExceptionCaptured()
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
-    this.logCauseChain(exception);
-
     if (exception instanceof HttpException) {
+      this.logCauseChain(exception);
       const status = exception.getStatus();
       response.status(status).json(exception.getResponse());
       return;
     }
+
+    const statusCode = bodyErrorStatus(exception);
+    if (statusCode !== undefined) {
+      response.status(statusCode).json({
+        statusCode,
+        message: bodyErrorMessage(statusCode),
+        path: request.path ?? request.url,
+      });
+      return;
+    }
+
+    this.handleUnexpected(exception, host);
+  }
+
+  @SentryExceptionCaptured()
+  private handleUnexpected(exception: unknown, host: ArgumentsHost): void {
+    const ctx = host.switchToHttp();
+    const response = ctx.getResponse<Response>();
+    const request = ctx.getRequest<Request>();
+    this.logCauseChain(exception);
 
     if (this.isPostgresTimeout(exception)) {
       response.status(503).json({

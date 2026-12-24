@@ -1,27 +1,22 @@
 import '../../instrument.js';
 import { env } from '@infra/env';
-import { VersioningType } from '@nestjs/common';
 import { CorsOptions } from '@nestjs/common/interfaces/external/cors-options.interface';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { APP_LOG_LEVELS } from './app-log-levels';
+import { configureApi } from './configure-api';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: APP_LOG_LEVELS,
   });
 
   app.enableShutdownHooks();
 
   app.use(helmet());
-
-  app.setGlobalPrefix('api');
-  app.enableVersioning({
-    type: VersioningType.URI,
-    defaultVersion: '1',
-  });
 
   const normalizeOrigin = (url: string): string => {
     let end = url.length;
@@ -50,6 +45,7 @@ async function bootstrap() {
   };
 
   app.enableCors(corsOptions);
+  configureApi(app);
 
   const isDev = env.NODE_ENV === 'dev';
 

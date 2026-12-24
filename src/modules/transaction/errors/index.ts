@@ -170,6 +170,14 @@ export class TransactionAlreadyPendingError extends ConflictDomainError {
   }
 }
 
+export class TransactionAccountsChangedError extends ConflictDomainError {
+  constructor() {
+    super(
+      'As contas da transação mudaram durante a operação. Tente novamente.',
+    );
+  }
+}
+
 export class TransactionStatusChangedConcurrentlyError extends ConflictDomainError {
   constructor() {
     super(

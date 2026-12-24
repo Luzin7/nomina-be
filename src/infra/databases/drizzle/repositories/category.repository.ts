@@ -378,19 +378,38 @@ async function countChildren(
   return total;
 }
 
+async function countShoppingItems(
+  client: ReferenceCountClient,
+  categoryId: string,
+): Promise<number> {
+  const [{ total }] = await client
+    .select({ total: count() })
+    .from(schema.shoppingItems)
+    .where(eq(schema.shoppingItems.categoryIdSnapshot, categoryId));
+
+  return total;
+}
+
 async function countCategoryReferences(
   client: ReferenceCountClient,
   categoryId: string,
 ): Promise<CategoryReferenceCounts> {
-  const [transactions, allocations, recurringRules, children] =
+  const [transactions, allocations, recurringRules, children, shoppingItems] =
     await Promise.all([
       countTransactions(client, categoryId),
       countBudgetAllocations(client, categoryId),
       countRecurringTransactions(client, categoryId),
       countChildren(client, categoryId),
+      countShoppingItems(client, categoryId),
     ]);
 
-  return { transactions, allocations, recurringRules, children };
+  return {
+    transactions,
+    allocations,
+    recurringRules,
+    children,
+    shoppingItems,
+  };
 }
 
 function hasReferences({
@@ -398,6 +417,9 @@ function hasReferences({
   allocations,
   recurringRules,
   children,
+  shoppingItems,
 }: CategoryReferenceCounts): boolean {
-  return transactions + allocations + recurringRules + children > 0;
+  return (
+    transactions + allocations + recurringRules + children + shoppingItems > 0
+  );
 }

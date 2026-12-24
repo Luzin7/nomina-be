@@ -199,6 +199,7 @@ describe('category delete against a real postgres', () => {
         allocations: 0,
         recurringRules: 0,
         children: 0,
+        shoppingItems: 0,
       },
     });
     expect(await repository.findById(categoryId)).not.toBeNull();
@@ -220,6 +221,7 @@ describe('category delete against a real postgres', () => {
         allocations: 1,
         recurringRules: 0,
         children: 0,
+        shoppingItems: 0,
       },
     });
   });
@@ -240,6 +242,7 @@ describe('category delete against a real postgres', () => {
         allocations: 0,
         recurringRules: 1,
         children: 0,
+        shoppingItems: 0,
       },
     });
   });
@@ -262,6 +265,7 @@ describe('category delete against a real postgres', () => {
         allocations: 0,
         recurringRules: 0,
         children: 1,
+        shoppingItems: 0,
       },
     });
   });

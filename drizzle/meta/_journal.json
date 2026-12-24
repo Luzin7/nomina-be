@@ -309,6 +309,13 @@
       "when": 1797442485751,
       "tag": "0058_empty_dazzler",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1798060935241,
+      "tag": "0059_shopping_mode",
+      "breakpoints": true
     }
   ]
 }
