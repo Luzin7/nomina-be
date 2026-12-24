@@ -52,8 +52,8 @@ export class ShoppingExistingTransactionInvalidError extends BusinessRuleDomainE
 }
 
 export class ShoppingPurchasedMonthMismatchError extends BusinessRuleDomainError {
-  constructor() {
-    super('A data da compra não corresponde ao mês informado.');
+  constructor(message = 'A data da compra não corresponde ao mês informado.') {
+    super(message);
   }
 }
 

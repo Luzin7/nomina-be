@@ -24,12 +24,24 @@ export interface GetCurrentShoppingTripRequest {
   monthKey: string;
 }
 
-export interface GetCurrentShoppingTripResponse {
+type SupermercadoBudgetResult =
+  | {
+      supermercadoBudgetStatus: 'available';
+      supermercadoBudget: SupermercadoBudgetSummary;
+    }
+  | {
+      supermercadoBudgetStatus:
+        | 'category_missing'
+        | 'no_budget'
+        | 'no_allocation';
+      supermercadoBudget: null;
+    };
+
+export type GetCurrentShoppingTripResponse = SupermercadoBudgetResult & {
   trip: ShoppingTripRecord | null;
   checkouts: ShoppingCheckoutSummaryRecord[];
   itemCount: number;
-  supermercadoBudget: SupermercadoBudgetSummary | null;
-}
+};
 
 @Injectable()
 export class GetCurrentShoppingTripService implements Service<
@@ -59,21 +71,23 @@ export class GetCurrentShoppingTripService implements Service<
       (total, checkout) => total + checkout.itemCount,
       0,
     );
-    const supermercadoBudget = await this.resolveSupermercadoBudget(
-      workspaceId,
-      monthKey,
-    );
+    const budget = await this.resolveSupermercadoBudget(workspaceId, monthKey);
 
-    return right({ trip, checkouts, itemCount, supermercadoBudget });
+    return right({ trip, checkouts, itemCount, ...budget });
   }
 
   private async resolveSupermercadoBudget(
     workspaceId: string,
     monthKey: string,
-  ): Promise<SupermercadoBudgetSummary | null> {
+  ): Promise<SupermercadoBudgetResult> {
     const rootCategory =
       await this.shoppingRepository.findRootSupermercadoCategory(workspaceId);
-    if (!rootCategory) return null;
+    if (rootCategory === null) {
+      return {
+        supermercadoBudgetStatus: 'category_missing',
+        supermercadoBudget: null,
+      };
+    }
 
     const timezone = await this.workspaceTimezone.execute(workspaceId);
     const referenceDate = `${monthKey}-01`;
@@ -83,7 +97,12 @@ export class GetCurrentShoppingTripService implements Service<
       workspaceId,
       monthStart,
     );
-    if (!snapshot) return null;
+    if (snapshot === null) {
+      return {
+        supermercadoBudgetStatus: 'no_budget',
+        supermercadoBudget: null,
+      };
+    }
 
     const visibleAllocations = snapshot.allocations.filter(
       (allocation) => allocation.categoryName !== null,
@@ -91,7 +110,12 @@ export class GetCurrentShoppingTripService implements Service<
     const allocation = visibleAllocations.find(
       (entry) => entry.categoryId === rootCategory.id,
     );
-    if (!allocation) return null;
+    if (allocation === undefined) {
+      return {
+        supermercadoBudgetStatus: 'no_allocation',
+        supermercadoBudget: null,
+      };
+    }
 
     const [expensesByCategory, categoryMap] = await Promise.all([
       this.budgetRepository.findCompletedExpenseByCategory(
@@ -109,10 +133,13 @@ export class GetCurrentShoppingTripService implements Service<
     const spentCents = spentByAllocation[rootCategory.id] ?? 0;
 
     return {
-      categoryId: rootCategory.id,
-      allocatedCents: allocation.targetCents,
-      spentCents,
-      remainingCents: allocation.targetCents - spentCents,
+      supermercadoBudgetStatus: 'available',
+      supermercadoBudget: {
+        categoryId: rootCategory.id,
+        allocatedCents: allocation.targetCents,
+        spentCents,
+        remainingCents: allocation.targetCents - spentCents,
+      },
     };
   }
 }

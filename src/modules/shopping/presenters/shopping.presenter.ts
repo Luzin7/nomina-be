@@ -7,8 +7,19 @@ import type {
   ShoppingProductRecord,
   ShoppingTripRecord,
 } from '@modules/shopping/repositories/contracts/ShoppingRepository';
+import type { GetCurrentShoppingTripResponse } from '@modules/shopping/services/get-current-shopping-trip.service';
 
 export class ShoppingPresenter {
+  static currentTripToHTTP(result: GetCurrentShoppingTripResponse) {
+    return {
+      trip: ShoppingPresenter.tripToHTTP(result.trip),
+      checkouts: result.checkouts.map(ShoppingPresenter.checkoutSummaryToHTTP),
+      itemCount: result.itemCount,
+      supermercadoBudget: result.supermercadoBudget,
+      supermercadoBudgetStatus: result.supermercadoBudgetStatus,
+    };
+  }
+
   static tripToHTTP(trip: ShoppingTripRecord | null) {
     if (!trip) return null;
 

@@ -67,16 +67,7 @@ export class ShoppingController {
     });
     if (result.isLeft()) return ErrorPresenter.toHTTP(result.value);
 
-    return {
-      data: {
-        trip: ShoppingPresenter.tripToHTTP(result.value.trip),
-        checkouts: result.value.checkouts.map((checkout) =>
-          ShoppingPresenter.checkoutSummaryToHTTP(checkout),
-        ),
-        itemCount: result.value.itemCount,
-        supermercadoBudget: result.value.supermercadoBudget,
-      },
-    };
+    return { data: ShoppingPresenter.currentTripToHTTP(result.value) };
   }
 
   @Get('products')

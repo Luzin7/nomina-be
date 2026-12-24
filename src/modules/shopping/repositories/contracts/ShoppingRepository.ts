@@ -114,6 +114,7 @@ export interface ExistingTransactionRef {
   status: string;
   affectsBalance: boolean;
   amount: bigint;
+  date: Date;
 }
 
 export interface PersistShoppingItemInput {

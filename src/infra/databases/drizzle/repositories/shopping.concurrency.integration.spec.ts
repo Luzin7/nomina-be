@@ -2,15 +2,19 @@ import { randomUUID } from 'node:crypto';
 import { CacheProvider } from '@infra/cache/contracts/CacheProvider';
 import { DrizzleService } from '@infra/databases/drizzle/drizzle.service';
 import { AccountRepositoryImplementation } from '@infra/databases/drizzle/repositories/account.repository';
+import { BudgetRepositoryImplementation } from '@infra/databases/drizzle/repositories/budget.repository';
 import { CategoryRepositoryImplementation } from '@infra/databases/drizzle/repositories/category.repository';
 import { ShoppingRepositoryImplementation } from '@infra/databases/drizzle/repositories/shopping.repository';
+import { WorkspaceRepositoryImplementation } from '@infra/databases/drizzle/repositories/workspace.repository';
 import { TransactionRepositoryImplementation } from '@infra/databases/drizzle/repositories/transaction.repository';
 import {
   ShoppingCheckoutConflictError,
+  ShoppingPurchasedMonthMismatchError,
   ShoppingReferenceNotFoundError,
   ShoppingTransactionAlreadyLinkedError,
 } from '@modules/shopping/errors';
 import { CreateShoppingCheckoutService } from '@modules/shopping/services/create-shopping-checkout.service';
+import { GetCurrentShoppingTripService } from '@modules/shopping/services/get-current-shopping-trip.service';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
 import { DayJsDateProvider } from '@providers/date/implementations/Dayjs';
 import {
@@ -27,11 +31,13 @@ import * as schema from '../schema';
 jest.setTimeout(90000);
 
 describe('shopping persistence and concurrency', () => {
+  const statements: string[] = [];
   let container: StartedPostgreSqlContainer;
   let client: postgres.Sql;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let shoppingRepo: ShoppingRepositoryImplementation;
   let categoryRepo: CategoryRepositoryImplementation;
+  let tripService: GetCurrentShoppingTripService;
   let checkoutService: CreateShoppingCheckoutService;
 
   const seedWorkspace = async () => {
@@ -85,6 +91,9 @@ describe('shopping persistence and concurrency', () => {
       .start();
     client = postgres(container.getConnectionUri(), {
       max: 8,
+      debug: (_, query) => {
+        statements.push(query);
+      },
       onnotice: () => undefined,
     });
     db = drizzle(client, { schema });
@@ -97,10 +106,7 @@ describe('shopping persistence and concurrency', () => {
     const transactionRepo = new TransactionRepositoryImplementation(
       drizzleService,
     );
-    const timezoneService = {
-      execute: async () => 'America/Recife',
-    } as unknown as GetWorkspaceTimezoneService;
-    const cache = {
+    const cache: CacheProvider = {
       isEnabled: true,
       incrementCounter: async () => 1,
       readCounter: async () => 1,
@@ -111,8 +117,18 @@ describe('shopping persistence and concurrency', () => {
       acquireLock: async () => null,
       releaseLock: async () => true,
       delByPattern: async () => 0,
-    } as unknown as CacheProvider;
+    };
+    const timezoneService = new GetWorkspaceTimezoneService(
+      new WorkspaceRepositoryImplementation(drizzleService),
+      cache,
+    );
 
+    tripService = new GetCurrentShoppingTripService(
+      shoppingRepo,
+      new BudgetRepositoryImplementation(drizzleService),
+      timezoneService,
+      new DayJsDateProvider(),
+    );
     checkoutService = new CreateShoppingCheckoutService(
       shoppingRepo,
       accountRepo,
@@ -195,6 +211,281 @@ describe('shopping persistence and concurrency', () => {
     });
     expect(divergent.isLeft()).toBe(true);
     expect(divergent.value).toBeInstanceOf(ShoppingCheckoutConflictError);
+  });
+
+  const line = (name: string, unitPriceCents = 100) => ({
+    name,
+    quantityMilli: 1000,
+    unit: 'un' as const,
+    unitPriceCents,
+  });
+
+  const purchase = ({
+    workspaceId,
+    userId,
+    accountId,
+  }: Awaited<ReturnType<typeof seedWorkspace>>) => ({
+    workspaceId,
+    sub: userId,
+    accountId,
+    clientCheckoutId: randomUUID(),
+    monthKey: '2026-01',
+    purchasedAt: '2026-01-15',
+    totalPaidCents: 100,
+  });
+
+  it('distinguishes missing category, budget and allocation from an available budget', async () => {
+    const { workspaceId, supermercadoId } = await seedWorkspace();
+    const current = async () => {
+      const result = await tripService.execute({
+        workspaceId,
+        monthKey: '2026-01',
+      });
+      if (result.isLeft()) throw result.value;
+      return result.value;
+    };
+    expect(await current()).toMatchObject({
+      supermercadoBudgetStatus: 'no_budget',
+      supermercadoBudget: null,
+    });
+    const budgetId = randomUUID();
+    await db.insert(schema.budgets).values({
+      id: budgetId,
+      workspaceId,
+      effectiveFrom: new Date('2026-01-01T03:00:00Z'),
+      mode: 'fixed',
+    });
+    expect(await current()).toMatchObject({
+      supermercadoBudgetStatus: 'no_allocation',
+      supermercadoBudget: null,
+    });
+    await db.insert(schema.budgetAllocations).values({
+      budgetId,
+      categoryId: supermercadoId,
+      groupName: 'Essenciais',
+      groupOrder: 1,
+      categoryOrder: 1,
+      targetCents: 25000,
+    });
+    expect(await current()).toMatchObject({
+      supermercadoBudgetStatus: 'available',
+      supermercadoBudget: {
+        categoryId: supermercadoId,
+        allocatedCents: 25000,
+        spentCents: 0,
+        remainingCents: 25000,
+      },
+    });
+    await db
+      .update(schema.categories)
+      .set({ name: 'Mercado' })
+      .where(eq(schema.categories.id, supermercadoId));
+    expect(await current()).toMatchObject({
+      supermercadoBudgetStatus: 'category_missing',
+      supermercadoBudget: null,
+    });
+  });
+
+  it('checks the attached expense month at the Recife midnight boundary', async () => {
+    const ws = await seedWorkspace();
+    const existingTransactionId = randomUUID();
+    await db.insert(schema.transactions).values({
+      id: existingTransactionId,
+      workspaceId: ws.workspaceId,
+      accountId: ws.accountId,
+      categoryId: ws.supermercadoId,
+      title: 'Mercado',
+      amount: 100,
+      date: new Date('2026-01-01T02:59:59Z'),
+      type: 'EXPENSE',
+      status: 'COMPLETED',
+    });
+    const input = {
+      ...purchase(ws),
+      existingTransactionId,
+      items: [line('Banana')],
+    };
+    const rejected = await checkoutService.execute(input);
+    expect(rejected.value).toBeInstanceOf(ShoppingPurchasedMonthMismatchError);
+    expect(
+      await shoppingRepo.findCheckoutByTransactionId(
+        ws.workspaceId,
+        existingTransactionId,
+      ),
+    ).toBeNull();
+    await db
+      .update(schema.transactions)
+      .set({ date: new Date('2026-01-01T03:00:00Z') })
+      .where(eq(schema.transactions.id, existingTransactionId));
+    expect((await checkoutService.execute(input)).isRight()).toBe(true);
+  });
+
+  it('batches inserts and updates for 500 products and retains all receipt lines', async () => {
+    const ws = await seedWorkspace();
+    const items = Array.from({ length: 500 }, (_, index) =>
+      line(`Produto ${index}`),
+    );
+    statements.length = 0;
+    const first = await checkoutService.execute({
+      ...purchase(ws),
+      items,
+      totalPaidCents: 50000,
+    });
+    if (first.isLeft()) throw first.value;
+    expect(first.value.items).toHaveLength(500);
+    expect(new Set(first.value.items.map((item) => item.productId)).size).toBe(
+      500,
+    );
+    expect(
+      statements.filter((query) =>
+        /insert into "shopping_products"/i.test(query),
+      ).length,
+    ).toBe(1);
+    expect(
+      statements.filter((query) => /insert into "shopping_items"/i.test(query))
+        .length,
+    ).toBe(1);
+    statements.length = 0;
+    const second = await checkoutService.execute({
+      ...purchase(ws),
+      totalPaidCents: 100000,
+      items: first.value.items.map((item, index) => ({
+        ...line(item.nameSnapshot, 200),
+        productId: index % 2 === 0 ? item.productId : null,
+      })),
+    });
+    if (second.isLeft()) throw second.value;
+    expect(second.value.items.map((item) => item.productId)).toEqual(
+      first.value.items.map((item) => item.productId),
+    );
+    expect(
+      statements.filter((query) => /update "?shopping_products"?/i.test(query))
+        .length,
+    ).toBe(1);
+    expect(
+      statements.filter((query) => /from "?shopping_products"?/i.test(query))
+        .length,
+    ).toBeLessThanOrEqual(4);
+    const products = await shoppingRepo.searchProducts(ws.workspaceId, '', 500);
+    expect(
+      products.filter((product) => product.lastUnitPriceCents === 200),
+    ).toHaveLength(500);
+  });
+
+  it.each([true, false])(
+    'resolves opposite id and name references across accounts and months (new product: %s)',
+    async (newProduct) => {
+      const ws = await seedWorkspace();
+      const accountId = randomUUID();
+      await db.insert(schema.accounts).values({
+        id: accountId,
+        workspaceId: ws.workspaceId,
+        name: 'Outra conta',
+        type: 'CHECKING',
+        balance: 100000,
+      });
+      const [rice, coffee] = await db
+        .insert(schema.shoppingProducts)
+        .values(
+          (newProduct ? ['arroz', 'cafe'] : ['arroz', 'cafe', 'feijao']).map(
+            (normalizedName) => ({
+              workspaceId: ws.workspaceId,
+              normalizedName,
+              displayName: normalizedName,
+              lastUnit: 'un' as const,
+            }),
+          ),
+        )
+        .returning();
+      const [older, newer] = await Promise.all([
+        checkoutService.execute({
+          ...purchase(ws),
+          totalPaidCents: 300,
+          items: [
+            { ...line('Arroz'), productId: rice.id },
+            line('Café'),
+            line('Feijão'),
+          ],
+        }),
+        checkoutService.execute({
+          ...purchase(ws),
+          accountId,
+          monthKey: '2026-02',
+          purchasedAt: '2026-02-01',
+          totalPaidCents: 800,
+          items: [
+            { ...line('Café', 200), productId: coffee.id },
+            line('Arroz', 200),
+            line('Feijão', 200),
+            line(' FEIJAO ', 200),
+          ],
+        }),
+      ]);
+      if (older.isLeft()) throw older.value;
+      if (newer.isLeft()) throw newer.value;
+      const beansId = older.value.items[2].productId;
+      expect(beansId).toEqual(expect.any(String));
+      expect(older.value.items.map((item) => item.productId)).toEqual([
+        rice.id,
+        coffee.id,
+        beansId,
+      ]);
+      expect(newer.value.items.map((item) => item.productId)).toEqual([
+        coffee.id,
+        rice.id,
+        beansId,
+        beansId,
+      ]);
+      const products = await shoppingRepo.searchProducts(
+        ws.workspaceId,
+        '',
+        10,
+      );
+      expect(products.map((product) => product.lastUnitPriceCents)).toEqual([
+        200, 200, 200,
+      ]);
+    },
+  );
+
+  it('applies named overrides after explicit IDs without losing the priced unit', async () => {
+    const ws = await seedWorkspace();
+    const [product] = await db
+      .insert(schema.shoppingProducts)
+      .values({
+        workspaceId: ws.workspaceId,
+        normalizedName: 'cafe',
+        displayName: 'Café',
+        lastUnit: 'un',
+      })
+      .returning();
+    const result = await checkoutService.execute({
+      ...purchase(ws),
+      items: [
+        {
+          ...line('Café'),
+          unitPriceCents: null,
+          categoryId: ws.childCategoryId,
+        },
+        {
+          ...line('Café'),
+          unit: 'pct',
+          productId: product.id,
+          categoryId: ws.supermercadoId,
+        },
+      ],
+    });
+    if (result.isLeft()) throw result.value;
+    expect(result.value.items.map((item) => item.productId)).toEqual([
+      product.id,
+      product.id,
+    ]);
+    expect(
+      await shoppingRepo.findProductById(ws.workspaceId, product.id),
+    ).toMatchObject({
+      defaultCategoryId: ws.childCategoryId,
+      lastUnit: 'pct',
+      lastUnitPriceCents: 100,
+    });
   });
 
   it('attaches existing expense once without new debit and rejects second link', async () => {
@@ -377,11 +668,17 @@ describe('shopping persistence and concurrency', () => {
 
     const pctMatch = await shoppingRepo.searchProducts(
       wsA.workspaceId,
-      '100%_integral\\a',
+      String.raw`100%_integral\a`,
       10,
     );
     expect(pctMatch).toHaveLength(1);
     expect(pctMatch[0].displayName).toBe('Leite 100%_Integral\\A');
+
+    for (const literal of ['%', '_', String.raw`l\a`]) {
+      expect(
+        await shoppingRepo.searchProducts(wsA.workspaceId, literal, 10),
+      ).toEqual(pctMatch);
+    }
 
     const isolated = await shoppingRepo.searchProducts(
       wsB.workspaceId,

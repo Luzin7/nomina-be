@@ -54,27 +54,16 @@ interface PostgresErrorLike {
   cause?: unknown;
 }
 
-interface ProductUpsertTarget {
-  key: string;
-  item: PersistShoppingItemInput;
-}
+type ProductTargets = Map<string, PersistShoppingItemInput>;
 
-interface ProductUpdateInput {
-  purchasedAt: Date;
-  item: PersistShoppingItemInput;
-}
-
-interface UpsertProductInput {
-  workspaceId: string;
-  purchasedAt: Date;
-  item: PersistShoppingItemInput;
-}
+const products = schema.shoppingProducts;
+const productIdentity = {
+  id: products.id,
+  normalizedName: products.normalizedName,
+};
 
 function escapeLike(value: string): string {
-  return value
-    .replaceAll('\\', '\\\\')
-    .replaceAll('%', '\\%')
-    .replaceAll('_', '\\_');
+  return value.replaceAll(/[\\%_]/g, String.raw`\$&`);
 }
 
 function constraintFromCandidate(candidate: PostgresErrorLike): string | null {
@@ -84,13 +73,9 @@ function constraintFromCandidate(candidate: PostgresErrorLike): string | null {
   if (typeof candidate.constraint === 'string') {
     return candidate.constraint;
   }
-  if (typeof candidate.message !== 'string') return null;
-
-  return (
-    KNOWN_CONSTRAINTS.find((name) =>
-      candidate.message!.toString().includes(name),
-    ) ?? null
-  );
+  const message = candidate.message;
+  if (typeof message !== 'string') return null;
+  return KNOWN_CONSTRAINTS.find((name) => message.includes(name)) ?? null;
 }
 
 function sqlErrorInfoOf(error: unknown): {
@@ -138,18 +123,14 @@ function mapPersistenceError(error: unknown): never {
   throw error;
 }
 
-function targetKeyOf(item: PersistShoppingItemInput): string {
-  return item.productId
-    ? `id:${item.productId}`
-    : `name:${item.normalizedName}`;
-}
-
 function mergeTargetItem(
   existing: PersistShoppingItemInput,
   next: PersistShoppingItemInput,
 ): PersistShoppingItemInput {
   const useNextPrice = next.unitPriceCents !== null;
-  const useNextCategory = !existing.explicitCategory && next.explicitCategory;
+  const namedOverride = existing.productId !== null && next.productId === null;
+  const useNextCategory =
+    next.explicitCategory && (namedOverride || !existing.explicitCategory);
 
   return {
     ...existing,
@@ -162,42 +143,33 @@ function mergeTargetItem(
   };
 }
 
-function buildSortedProductTargets(
-  items: PersistShoppingItemInput[],
-): ProductUpsertTarget[] {
-  const byKey = new Map<string, PersistShoppingItemInput>();
-
-  for (const item of items) {
-    const key = targetKeyOf(item);
-    const previous = byKey.get(key);
-    byKey.set(key, previous ? mergeTargetItem(previous, item) : item);
-  }
-
-  return [...byKey.entries()]
-    .map(([key, item]) => ({ key, item }))
-    .sort((left, right) => left.key.localeCompare(right.key));
+function compareProductKeys(left: string, right: string) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
 }
 
-function buildProductUpdateSet({ purchasedAt, item }: ProductUpdateInput) {
-  const purchasedAtSql = sql`${purchasedAt.toISOString()}::timestamptz`;
-  const isNotOlder = sql`${schema.shoppingProducts.lastPurchasedAt} IS NULL OR ${purchasedAtSql} >= ${schema.shoppingProducts.lastPurchasedAt}`;
-  const defaultCategoryId = item.explicitCategory ? item.categoryId : null;
-  const hasPrice = item.unitPriceCents !== null;
+function groupProducts(items: PersistShoppingItemInput[]) {
+  const byId: ProductTargets = new Map();
+  const byName: ProductTargets = new Map();
+  for (const item of items) {
+    const group = item.productId === null ? byName : byId;
+    const key = item.productId ?? item.normalizedName;
+    const previous = group.get(key);
+    group.set(key, previous ? mergeTargetItem(previous, item) : item);
+  }
+  return { byId, byName };
+}
 
-  return {
-    lastUnit: hasPrice
-      ? sql`CASE WHEN ${isNotOlder} THEN ${item.unit}::text ELSE ${schema.shoppingProducts.lastUnit} END`
-      : schema.shoppingProducts.lastUnit,
-    lastUnitPriceCents: hasPrice
-      ? sql`CASE WHEN ${isNotOlder} THEN ${item.unitPriceCents}::bigint ELSE ${schema.shoppingProducts.lastUnitPriceCents} END`
-      : schema.shoppingProducts.lastUnitPriceCents,
-    defaultCategoryId:
-      defaultCategoryId !== null
-        ? sql`CASE WHEN ${isNotOlder} THEN ${defaultCategoryId}::text ELSE ${schema.shoppingProducts.defaultCategoryId} END`
-        : schema.shoppingProducts.defaultCategoryId,
-    lastPurchasedAt: sql`GREATEST(COALESCE(${schema.shoppingProducts.lastPurchasedAt}, ${purchasedAtSql}), ${purchasedAtSql})`,
-    updatedAt: new Date(),
-  };
+function requiredProductId(ids: Map<string, string>, name: string): string {
+  const id = ids.get(name);
+  if (id === undefined) throw new ShoppingReferenceNotFoundError();
+  return id;
+}
+
+function productUpdateRow([id, item]: [string, PersistShoppingItemInput]) {
+  const categoryId = item.explicitCategory ? item.categoryId : null;
+  const unit = item.unitPriceCents === null ? null : item.unit;
+  return sql`(${id}::text, ${categoryId}::text, ${unit}::text, ${item.unitPriceCents}::bigint)`;
 }
 
 function toItemRecord(
@@ -624,6 +596,7 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
         status: schema.transactions.status,
         affectsBalance: schema.transactions.affectsBalance,
         amount: schema.transactions.amount,
+        date: schema.transactions.date,
       })
       .from(schema.transactions)
       .where(
@@ -656,15 +629,12 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
     try {
       const trip = await this.upsertTrip(input);
       const checkout = await this.insertCheckout(trip.id, input);
-      const productIdsByKey = await this.upsertProductsInOrder(
-        input.workspaceId,
-        input.purchasedAt,
-        input.items,
-      );
+      const idsByName = await this.resolveProducts(input);
       const itemRows = input.items.map((item) => ({
         workspaceId: input.workspaceId,
         checkoutId: checkout.id,
-        productId: productIdsByKey.get(targetKeyOf(item)) ?? null,
+        productId:
+          item.productId ?? requiredProductId(idsByName, item.normalizedName),
         nameSnapshot: item.name,
         categoryIdSnapshot: item.categoryId,
         quantityMilli: item.quantityMilli,
@@ -729,84 +699,138 @@ export class ShoppingRepositoryImplementation implements ShoppingRepository {
     return checkout;
   }
 
-  private async upsertProductsInOrder(
-    workspaceId: string,
-    purchasedAt: Date,
-    items: PersistShoppingItemInput[],
-  ): Promise<Map<string, string>> {
-    const targets = buildSortedProductTargets(items);
-    const productIdsByKey = new Map<string, string>();
+  private async resolveProducts(input: PersistShoppingCheckoutInput) {
+    const { byId, byName } = groupProducts(input.items);
+    const { workspaceId, purchasedAt } = input;
+    await this.validateProductIds(
+      workspaceId,
+      [...byId.keys()].sort(compareProductKeys),
+    );
 
-    for (const target of targets) {
-      const productId = await this.upsertProduct({
-        workspaceId,
-        purchasedAt,
-        item: target.item,
-      });
-      productIdsByKey.set(target.key, productId);
+    const idsByName = await this.resolveProductNames(input, byName);
+    for (const [name, item] of byName) {
+      const id = requiredProductId(idsByName, name);
+      const previous = byId.get(id);
+      byId.set(id, previous ? mergeTargetItem(previous, item) : item);
     }
-
-    return productIdsByKey;
+    await this.updateProducts(workspaceId, purchasedAt, byId);
+    return idsByName;
   }
 
-  private async upsertProduct({
-    workspaceId,
-    purchasedAt,
-    item,
-  }: UpsertProductInput): Promise<string> {
-    if (item.productId) {
-      const updated = await this.updateExistingProduct({
+  private async resolveProductNames(
+    input: PersistShoppingCheckoutInput,
+    byName: ProductTargets,
+  ) {
+    const { workspaceId } = input;
+    const names = [...byName.keys()].sort(compareProductKeys);
+    const idsByName = await this.findProductIdsByName(workspaceId, names);
+    const missing = names.filter((name) => idsByName.get(name) === undefined);
+    const inserted = await this.insertProducts(input, missing, byName);
+    for (const product of inserted) {
+      idsByName.set(product.normalizedName, product.id);
+      byName.delete(product.normalizedName);
+    }
+    if (inserted.length < missing.length) {
+      const conflicts = missing.filter((name) => byName.has(name));
+      const concurrent = await this.findProductIdsByName(
         workspaceId,
-        purchasedAt,
-        item,
-      });
-      if (!updated) throw new ShoppingReferenceNotFoundError();
-      return item.productId;
+        conflicts,
+      );
+      for (const [name, id] of concurrent) idsByName.set(name, id);
     }
 
-    const defaultCategoryId = item.explicitCategory ? item.categoryId : null;
-    const [product] = await this.drizzle.db
-      .insert(schema.shoppingProducts)
-      .values({
-        workspaceId,
-        normalizedName: item.normalizedName,
-        displayName: item.name,
-        defaultCategoryId,
-        lastUnit: item.unit,
-        lastUnitPriceCents: item.unitPriceCents,
-        lastPurchasedAt: purchasedAt,
-      })
-      .onConflictDoUpdate({
-        target: [
-          schema.shoppingProducts.workspaceId,
-          schema.shoppingProducts.normalizedName,
-        ],
-        set: buildProductUpdateSet({ purchasedAt, item }),
-      })
-      .returning({ id: schema.shoppingProducts.id });
-
-    return product.id;
+    return idsByName;
   }
 
-  private async updateExistingProduct({
-    workspaceId,
-    purchasedAt,
-    item,
-  }: UpsertProductInput): Promise<boolean> {
-    if (!item.productId) return false;
+  private async validateProductIds(workspaceId: string, ids: string[]) {
+    if (ids.length === 0) return;
+    const rows = await this.drizzle.db
+      .select({ id: products.id })
+      .from(products)
+      .where(
+        and(eq(products.workspaceId, workspaceId), inArray(products.id, ids)),
+      )
+      .orderBy(asc(products.id));
+    if (rows.length !== ids.length) throw new ShoppingReferenceNotFoundError();
+  }
 
-    const updated = await this.drizzle.db
-      .update(schema.shoppingProducts)
-      .set(buildProductUpdateSet({ purchasedAt, item }))
+  private async findProductIdsByName(workspaceId: string, names: string[]) {
+    if (names.length === 0) return new Map<string, string>();
+    const rows = await this.drizzle.db
+      .select(productIdentity)
+      .from(products)
       .where(
         and(
-          eq(schema.shoppingProducts.id, item.productId),
-          eq(schema.shoppingProducts.workspaceId, workspaceId),
+          eq(products.workspaceId, workspaceId),
+          inArray(products.normalizedName, names),
         ),
       )
-      .returning({ id: schema.shoppingProducts.id });
+      .orderBy(asc(products.normalizedName));
+    return new Map(rows.map((row) => [row.normalizedName, row.id]));
+  }
 
-    return updated.length > 0;
+  private async insertProducts(
+    input: PersistShoppingCheckoutInput,
+    names: string[],
+    byName: ProductTargets,
+  ) {
+    if (names.length === 0) return [];
+    const rows = names.map((normalizedName) => {
+      const item = byName.get(normalizedName);
+      if (item === undefined) throw new ShoppingReferenceNotFoundError();
+      return {
+        workspaceId: input.workspaceId,
+        normalizedName,
+        displayName: item.name,
+        defaultCategoryId: item.explicitCategory ? item.categoryId : null,
+        lastUnit: item.unit,
+        lastUnitPriceCents: item.unitPriceCents,
+        lastPurchasedAt: input.purchasedAt,
+      };
+    });
+    return this.drizzle.db
+      .insert(products)
+      .values(rows)
+      .onConflictDoNothing({
+        target: [products.workspaceId, products.normalizedName],
+      })
+      .returning(productIdentity);
+  }
+
+  private async updateProducts(
+    workspaceId: string,
+    purchasedAt: Date,
+    targets: ProductTargets,
+  ) {
+    if (targets.size === 0) return;
+    const locked = await this.drizzle.db
+      .select({ id: products.id })
+      .from(products)
+      .where(
+        and(
+          eq(products.workspaceId, workspaceId),
+          inArray(products.id, [...targets.keys()]),
+        ),
+      )
+      .orderBy(asc(products.id))
+      .for('no key update');
+    if (locked.length !== targets.size) {
+      throw new ShoppingReferenceNotFoundError();
+    }
+
+    const rows = sql.join([...targets].map(productUpdateRow), sql`, `);
+    const purchased = sql`${purchasedAt.toISOString()}::timestamptz`;
+    await this.drizzle.db.execute(sql`
+      UPDATE ${products} AS p
+      SET last_unit = COALESCE(v.unit, p.last_unit),
+          last_unit_price_cents = COALESCE(v.price, p.last_unit_price_cents),
+          default_category_id = COALESCE(v.category_id, p.default_category_id),
+          last_purchased_at = ${purchased},
+          updated_at = now()
+      FROM (VALUES ${rows}) AS v(id, category_id, unit, price)
+      WHERE p.workspace_id = ${workspaceId} AND p.id = v.id
+        AND (p.last_purchased_at IS NULL OR p.last_purchased_at <= ${purchased})
+    `);
   }
 
   private async loadCheckoutItems(

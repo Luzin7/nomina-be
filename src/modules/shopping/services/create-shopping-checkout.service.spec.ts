@@ -24,6 +24,7 @@ import { payloadHash } from '@modules/shopping/shopping';
 import { TransactionCreationAlreadyProcessedError } from '@modules/transaction/errors/TransactionCreationAlreadyProcessedError';
 import { TransactionRepository } from '@modules/transaction/repositories/contracts/TransactionRepository';
 import { GetWorkspaceTimezoneService } from '@modules/workspace/services/get-workspace-timezone.service';
+import { Test } from '@nestjs/testing';
 import { DateProvider } from '@providers/date/contracts/DateProvider';
 import { left, right } from '@shared/core/errors/Either';
 import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
@@ -64,7 +65,7 @@ const makeCheckoutRecord = (
   ...overrides,
 });
 
-const buildSut = () => {
+const buildSut = async () => {
   const shoppingRepo: jest.Mocked<ShoppingRepository> = {
     findTripByMonth: jest.fn(),
     findCheckoutsByTrip: jest.fn(),
@@ -82,23 +83,26 @@ const buildSut = () => {
     findExistingTransactionForAttach: jest.fn(),
     runCheckoutTransaction: jest.fn(<Result>(work: () => Promise<Result>) =>
       work(),
-    ) as unknown as jest.Mocked<ShoppingRepository>['runCheckoutTransaction'],
+    ) as jest.Mocked<ShoppingRepository>['runCheckoutTransaction'],
     persistCheckoutRecord: jest.fn(),
   };
-  const accountRepo = {
+  const accountRepo: jest.Mocked<Pick<AccountRepository, 'findById'>> = {
     findById: jest.fn(),
-  } as unknown as jest.Mocked<AccountRepository>;
-  const transactionRepo = {
+  };
+  const transactionRepo: jest.Mocked<
+    Pick<TransactionRepository, 'createWithBalanceUpdate'>
+  > = {
     createWithBalanceUpdate: jest.fn(),
-  } as unknown as jest.Mocked<TransactionRepository>;
-  const timezone = {
+  };
+  const timezone: jest.Mocked<Pick<GetWorkspaceTimezoneService, 'execute'>> = {
     execute: jest.fn().mockResolvedValue('America/Recife'),
-  } as unknown as jest.Mocked<GetWorkspaceTimezoneService>;
-  const dateProvider = {
-    startOfDay: jest.fn((d: string) => new Date(`${d}T03:00:00.000Z`)),
-    format: jest.fn(() => '2026-01'),
-  } as unknown as jest.Mocked<DateProvider>;
-  const cache = {
+  };
+  const dateProvider: jest.Mocked<Pick<DateProvider, 'startOfDay' | 'format'>> =
+    {
+      startOfDay: jest.fn((d: string | Date) => new Date(`${d}T03:00:00.000Z`)),
+      format: jest.fn().mockReturnValue('2026-01'),
+    };
+  const cache: jest.Mocked<CacheProvider> = {
     isEnabled: true,
     incrementCounter: jest.fn().mockResolvedValue(1),
     readCounter: jest.fn().mockResolvedValue(1),
@@ -109,16 +113,20 @@ const buildSut = () => {
     acquireLock: jest.fn(),
     releaseLock: jest.fn(),
     delByPattern: jest.fn(),
-  } as unknown as jest.Mocked<CacheProvider>;
+  };
 
-  const sut = new CreateShoppingCheckoutService(
-    shoppingRepo,
-    accountRepo,
-    transactionRepo,
-    timezone,
-    dateProvider,
-    cache,
-  );
+  const testingModule = await Test.createTestingModule({
+    providers: [
+      CreateShoppingCheckoutService,
+      { provide: ShoppingRepository, useValue: shoppingRepo },
+      { provide: AccountRepository, useValue: accountRepo },
+      { provide: TransactionRepository, useValue: transactionRepo },
+      { provide: GetWorkspaceTimezoneService, useValue: timezone },
+      { provide: DateProvider, useValue: dateProvider },
+      { provide: CacheProvider, useValue: cache },
+    ],
+  }).compile();
+  const sut = testingModule.get(CreateShoppingCheckoutService);
 
   return {
     sut,
@@ -154,7 +162,7 @@ describe('CreateShoppingCheckoutService', () => {
   };
 
   it('replays existing checkout when payload hash matches without debit or invalidation', async () => {
-    const { sut, shoppingRepo, transactionRepo, cache } = buildSut();
+    const { sut, shoppingRepo, transactionRepo, cache } = await buildSut();
     const existing = makeCheckoutRecord({
       workspaceId,
       accountId,
@@ -170,7 +178,7 @@ describe('CreateShoppingCheckoutService', () => {
   });
 
   it('returns 409 conflict when clientCheckoutId matches with different payload', async () => {
-    const { sut, shoppingRepo } = buildSut();
+    const { sut, shoppingRepo } = await buildSut();
     shoppingRepo.findCheckoutByClientId.mockResolvedValueOnce(
       makeCheckoutRecord({ workspaceId, payloadHash: 'different-hash' }),
     );
@@ -182,7 +190,7 @@ describe('CreateShoppingCheckoutService', () => {
   });
 
   it('rejects cross-workspace account, category, or product references', async () => {
-    const { sut, accountRepo, shoppingRepo } = buildSut();
+    const { sut, accountRepo, shoppingRepo } = await buildSut();
     accountRepo.findById.mockResolvedValueOnce(
       makeAccount(randomUUID(), accountId),
     );
@@ -213,7 +221,7 @@ describe('CreateShoppingCheckoutService', () => {
   });
 
   it('rejects purchasedAt whose workspace month differs from monthKey', async () => {
-    const { sut, accountRepo, dateProvider } = buildSut();
+    const { sut, accountRepo, dateProvider } = await buildSut();
     accountRepo.findById.mockResolvedValueOnce(
       makeAccount(workspaceId, accountId),
     );
@@ -225,7 +233,7 @@ describe('CreateShoppingCheckoutService', () => {
   });
 
   it('fails when Supermercado root category does not exist', async () => {
-    const { sut, accountRepo, shoppingRepo } = buildSut();
+    const { sut, accountRepo, shoppingRepo } = await buildSut();
     accountRepo.findById.mockResolvedValueOnce(
       makeAccount(workspaceId, accountId),
     );
@@ -239,7 +247,7 @@ describe('CreateShoppingCheckoutService', () => {
 
   it('creates one expense transaction, persists adjustment, and invalidates month reads', async () => {
     const { sut, accountRepo, shoppingRepo, transactionRepo, cache } =
-      buildSut();
+      await buildSut();
     const account = makeAccount(workspaceId, accountId);
     const createdCheckout = makeCheckoutRecord({
       workspaceId,
@@ -285,7 +293,8 @@ describe('CreateShoppingCheckoutService', () => {
   });
 
   it('returns persistence error when transaction finishes without creating checkout record', async () => {
-    const { sut, accountRepo, shoppingRepo, transactionRepo } = buildSut();
+    const { sut, accountRepo, shoppingRepo, transactionRepo } =
+      await buildSut();
     accountRepo.findById.mockResolvedValueOnce(
       makeAccount(workspaceId, accountId),
     );
@@ -305,7 +314,8 @@ describe('CreateShoppingCheckoutService', () => {
   });
 
   it('replays winner receipt after concurrent transaction key conflict', async () => {
-    const { sut, accountRepo, shoppingRepo, transactionRepo } = buildSut();
+    const { sut, accountRepo, shoppingRepo, transactionRepo } =
+      await buildSut();
     const winner = makeCheckoutRecord({
       workspaceId,
       accountId,
@@ -332,9 +342,47 @@ describe('CreateShoppingCheckoutService', () => {
     expect(result).toEqual(right(winner));
   });
 
+  it('rejects an expense from a different local month before persistence', async () => {
+    const { sut, accountRepo, shoppingRepo, dateProvider } = await buildSut();
+    const date = new Date('2026-01-01T02:59:59Z');
+    const existingTransactionId = randomUUID();
+    accountRepo.findById.mockResolvedValueOnce(
+      makeAccount(workspaceId, accountId),
+    );
+    shoppingRepo.findRootSupermercadoCategory.mockResolvedValueOnce({
+      id: supermercadoId,
+      name: 'Supermercado',
+      workspaceId,
+      parentId: null,
+    });
+    shoppingRepo.findExistingTransactionForAttach.mockResolvedValueOnce({
+      id: existingTransactionId,
+      workspaceId,
+      accountId,
+      date,
+      type: TransactionType.EXPENSE,
+      status: TransactionStatus.COMPLETED,
+      affectsBalance: true,
+      amount: 1200n,
+    });
+    dateProvider.format
+      .mockReturnValueOnce('2026-01')
+      .mockReturnValueOnce('2025-12');
+
+    const result = await sut.execute({ ...baseRequest, existingTransactionId });
+
+    expect(result.value).toBeInstanceOf(ShoppingPurchasedMonthMismatchError);
+    expect(dateProvider.format).toHaveBeenCalledWith(
+      date,
+      'YYYY-MM',
+      'America/Recife',
+    );
+    expect(shoppingRepo.persistCheckoutRecord).not.toHaveBeenCalled();
+  });
+
   it('attaches to valid existing expense transaction without creating a debit or invalidating cache', async () => {
     const { sut, accountRepo, shoppingRepo, transactionRepo, cache } =
-      buildSut();
+      await buildSut();
     const existingTransactionId = randomUUID();
     const attached = makeCheckoutRecord({
       workspaceId,
@@ -358,6 +406,7 @@ describe('CreateShoppingCheckoutService', () => {
       status: TransactionStatus.COMPLETED,
       affectsBalance: true,
       amount: 1200n,
+      date: new Date('2026-01-15T12:00:00Z'),
     });
     shoppingRepo.persistCheckoutRecord.mockResolvedValueOnce(attached);
 
@@ -449,7 +498,7 @@ describe('CreateShoppingCheckoutService', () => {
       },
     },
   ])('rejects attaching existing transaction: $label', async ({ tx }) => {
-    const { sut, accountRepo, shoppingRepo } = buildSut();
+    const { sut, accountRepo, shoppingRepo } = await buildSut();
     accountRepo.findById.mockResolvedValueOnce(
       makeAccount(workspaceId, accountId),
     );
@@ -459,7 +508,9 @@ describe('CreateShoppingCheckoutService', () => {
       workspaceId,
       parentId: null,
     });
-    shoppingRepo.findExistingTransactionForAttach.mockResolvedValueOnce(tx);
+    shoppingRepo.findExistingTransactionForAttach.mockResolvedValueOnce(
+      tx && { ...tx, date: new Date('2026-01-15T12:00:00Z') },
+    );
 
     const result = await sut.execute({
       ...baseRequest,

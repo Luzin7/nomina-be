@@ -69,7 +69,7 @@ const isValidExistingTransaction = (
   transaction: ExistingTransactionRef | null,
   accountId: string,
   totalPaidCents: number,
-): boolean =>
+): transaction is ExistingTransactionRef =>
   transaction !== null &&
   transaction.type === TransactionType.EXPENSE &&
   transaction.status === TransactionStatus.COMPLETED &&
@@ -106,13 +106,13 @@ export class CreateShoppingCheckoutService implements Service<
     const prepared = await this.prepareCheckoutInput(request, hash);
     if (prepared.isLeft()) return left(prepared.value);
 
-    const { supermercadoCategoryId, persistBase } = prepared.value;
+    const { supermercadoCategoryId, persistBase, timezone } = prepared.value;
 
     if (request.existingTransactionId) {
       return this.attachToExistingTransaction(
         request.existingTransactionId,
         persistBase,
-        hash,
+        timezone,
       );
     }
 
@@ -163,6 +163,7 @@ export class CreateShoppingCheckoutService implements Service<
     Either<
       Error,
       {
+        timezone: string;
         supermercadoCategoryId: string;
         persistBase: Omit<PersistShoppingCheckoutInput, 'transactionId'>;
       }
@@ -199,6 +200,7 @@ export class CreateShoppingCheckoutService implements Service<
     const itemsSumCents = sumLineTotals(request.items);
 
     return right({
+      timezone,
       supermercadoCategoryId: supermercado.id,
       persistBase: {
         workspaceId: request.workspaceId,
@@ -283,7 +285,7 @@ export class CreateShoppingCheckoutService implements Service<
   private async attachToExistingTransaction(
     existingTransactionId: string,
     persistBase: Omit<PersistShoppingCheckoutInput, 'transactionId'>,
-    hash: string,
+    timezone: string,
   ): Promise<Either<Error, ShoppingCheckoutDetailRecord>> {
     try {
       const checkout = await this.shoppingRepository.runCheckoutTransaction(
@@ -309,6 +311,17 @@ export class CreateShoppingCheckoutService implements Service<
             throw new ShoppingExistingTransactionInvalidError();
           }
 
+          const transactionMonth = this.dateProvider.format(
+            transaction.date,
+            'YYYY-MM',
+            timezone,
+          );
+          if (transactionMonth !== persistBase.monthKey) {
+            throw new ShoppingPurchasedMonthMismatchError(
+              'A data da transação não corresponde ao mês da compra.',
+            );
+          }
+
           return this.shoppingRepository.persistCheckoutRecord({
             ...persistBase,
             transactionId: existingTransactionId,
@@ -322,7 +335,7 @@ export class CreateShoppingCheckoutService implements Service<
         return this.resolveConflictOrReplay({
           workspaceId: persistBase.workspaceId,
           clientCheckoutId: persistBase.clientCheckoutId,
-          hash,
+          hash: persistBase.payloadHash,
           fallback: error,
         });
       }
