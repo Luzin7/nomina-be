@@ -6,6 +6,7 @@ import { CategoryModule } from '@modules/category/Category.module';
 import { DashboardModule } from '@modules/dashboard/Dashboard.module';
 import { GoalModule } from '@modules/goal/Goal.module';
 import { ReportModule } from '@modules/report/Report.module';
+import { ShoppingModule } from '@modules/shopping/Shopping.module';
 import { SpendableModule } from '@modules/spendable/Spendable.module';
 import { SubscriptionModule } from '@modules/subscription/Subscription.module';
 import { TransactionModule } from '@modules/transaction/Transaction.module';
@@ -63,6 +64,7 @@ import { RedisThrottlerStorage } from './throttling/redis-throttler.storage';
     GoalModule,
     SpendableModule,
     DashboardModule,
+    ShoppingModule,
   ],
   providers: [
     {

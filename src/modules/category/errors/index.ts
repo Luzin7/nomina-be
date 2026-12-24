@@ -10,6 +10,7 @@ export interface CategoryReferenceCounts {
   allocations: number;
   recurringRules: number;
   children: number;
+  shoppingItems: number;
 }
 
 export class InvalidCategoryNameError extends BusinessRuleDomainError {
@@ -81,6 +82,7 @@ function describeReferences({
   allocations,
   recurringRules,
   children,
+  shoppingItems,
 }: CategoryReferenceCounts): string {
   const parts = [
     describeCount(transactions, 'transação', 'transações'),
@@ -91,6 +93,7 @@ function describeReferences({
     ),
     describeCount(recurringRules, 'regra recorrente', 'regras recorrentes'),
     describeCount(children, 'subcategoria', 'subcategorias'),
+    describeCount(shoppingItems, 'item de compra', 'itens de compra'),
   ].filter((part): part is string => part !== null);
 
   return parts.join(', ');

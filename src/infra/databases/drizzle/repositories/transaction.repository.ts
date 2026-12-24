@@ -5,6 +5,7 @@ import { UnauthorizedError } from '@shared/errors/UnauthorizedError';
 import { SYSTEM_CATEGORY } from '@modules/category/constants/system-categories';
 import {
   CreditCardTransferNotAllowedError,
+  TransactionAccountsChangedError,
   TransactionAlreadyCompletedError,
   TransactionAlreadyPendingError,
   TransactionNotFoundError,
@@ -80,6 +81,27 @@ const compareIds = (left: string, right: string): number => {
   if (left > right) return 1;
   return 0;
 };
+
+const MAX_ACCOUNT_LOCK_ATTEMPTS = 3;
+
+type TransactionScope = {
+  transactionId: string;
+  workspaceId?: string;
+};
+
+type LockedTransaction = {
+  tx: DrizzleTransaction;
+  current: Transaction;
+  accounts: Map<string, AnyAccount>;
+};
+
+const transactionScope = ({ transactionId, workspaceId }: TransactionScope) =>
+  and(
+    eq(schema.transactions.id, transactionId),
+    workspaceId === undefined
+      ? undefined
+      : eq(schema.transactions.workspaceId, workspaceId),
+  );
 
 type BalanceMovementEntry = {
   transactionId: string | null;
@@ -654,35 +676,30 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
     });
   }
 
-  async updateWithBalanceEffect(
+  updateWithBalanceEffect(
     transactionId: string,
     mutate: UpdateTransactionMutation,
     context: BalanceMovementContext,
   ): Promise<Either<Error, Transaction>> {
-    try {
-      const updated = await this.drizzle.db.transaction(async (tx) => {
-        await tx.execute(sql`set local lock_timeout = '3s'`);
-        await tx.execute(sql`set local statement_timeout = '15s'`);
-
-        const current = await this.lockTransaction(tx, transactionId);
-        if (!current) throw new TransactionNotFoundError();
-
+    const targets = new Set<string>();
+    return this.withLockedTransaction(
+      { transactionId },
+      async ({ tx, current, accounts }) => {
+        const reversed = current.revertedBalanceEffects();
         const mutated = mutate(current);
         if (mutated.isLeft()) throw mutated.value;
         const next = mutated.value;
-
-        const accounts = await this.lockAccounts(tx, [
-          current.accountId,
-          current.destinationAccountId,
-          next.accountId,
-          next.destinationAccountId,
-        ]);
+        targets.clear();
+        targets.add(next.accountId);
+        if (next.destinationAccountId) targets.add(next.destinationAccountId);
+        if ([...targets].some((id) => accounts.get(id) === undefined)) {
+          throw new TransactionAccountsChangedError();
+        }
 
         const deltas = this.applyBalanceEffects(accounts, [
-          ...current.revertedBalanceEffects(),
+          ...reversed,
           ...next.balanceEffects(),
         ]);
-
         await this.writeBalanceDeltas(tx, deltas, {
           transactionId: next.id,
           cause: context.cause ?? BalanceMovementCause.TRANSACTION_UPDATED,
@@ -694,37 +711,22 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
           .where(eq(schema.transactions.id, next.id));
 
         return next;
-      });
-
-      return right(updated);
-    } catch (error) {
-      if (error instanceof DomainError) return left(error);
-      throw error;
-    }
+      },
+      targets,
+    );
   }
 
-  async deleteWithBalanceEffect(
+  deleteWithBalanceEffect(
     transactionId: string,
     context: BalanceMovementContext,
   ): Promise<Either<Error, boolean>> {
-    try {
-      const deleted = await this.drizzle.db.transaction(async (tx) => {
-        await tx.execute(sql`set local lock_timeout = '3s'`);
-        await tx.execute(sql`set local statement_timeout = '15s'`);
-
-        const current = await this.lockTransaction(tx, transactionId);
-        if (!current) throw new TransactionNotFoundError();
-
-        const accounts = await this.lockAccounts(tx, [
-          current.accountId,
-          current.destinationAccountId,
-        ]);
-
+    return this.withLockedTransaction(
+      { transactionId },
+      async ({ tx, current, accounts }) => {
         const deltas = this.applyBalanceEffects(
           accounts,
           current.revertedBalanceEffects(),
         );
-
         const rows = await tx
           .delete(schema.transactions)
           .where(eq(schema.transactions.id, current.id))
@@ -736,50 +738,36 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
           cause: context.cause ?? BalanceMovementCause.TRANSACTION_DELETED,
           actorId: context.actorId,
         });
-
         return true;
-      });
-
-      return right(deleted);
-    } catch (error) {
-      if (error instanceof DomainError) return left(error);
-      throw error;
-    }
+      },
+    );
   }
 
-  async updateStatusWithBalanceEffect(
+  updateStatusWithBalanceEffect(
     params: UpdateTransactionStatusParams,
     context: BalanceMovementContext,
   ): Promise<Either<Error, Transaction>> {
-    try {
-      const confirmed = await this.drizzle.db.transaction(async (tx) => {
-        await tx.execute(sql`set local lock_timeout = '3s'`);
-        await tx.execute(sql`set local statement_timeout = '15s'`);
-
+    return this.withLockedTransaction(
+      params,
+      async ({ tx, accounts, current }) => {
         const [row] = await tx
           .update(schema.transactions)
           .set({ status: params.status })
           .where(
             and(
-              eq(schema.transactions.id, params.transactionId),
-              eq(schema.transactions.workspaceId, params.workspaceId),
+              transactionScope(params),
               ne(schema.transactions.status, params.status),
             ),
           )
           .returning();
 
-        if (!row) throw await this.resolveStatusTransitionConflict(tx, params);
-
+        if (row === undefined) {
+          throw await this.resolveStatusTransitionConflict(tx, params);
+        }
         const updated = TransactionMapper.toDomain(row);
-
-        const accounts = await this.lockAccounts(tx, [
-          updated.accountId,
-          updated.destinationAccountId,
-        ]);
-
         const deltas = this.applyBalanceEffects(
           accounts,
-          updated.balanceEffectsFrom(this.statusBefore(updated.status)),
+          updated.balanceEffectsFrom(current.status),
           { scheduledSettlement: params.scheduledSettlement },
         );
 
@@ -790,13 +778,61 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
         });
 
         return updated;
-      });
+      },
+    );
+  }
 
-      return right(confirmed);
-    } catch (error) {
-      if (error instanceof DomainError) return left(error);
-      throw error;
+  private async withLockedTransaction<Result>(
+    scope: TransactionScope,
+    work: (locked: LockedTransaction) => Promise<Result>,
+    targets: ReadonlySet<string> = new Set<string>(),
+  ): Promise<Either<Error, Result>> {
+    for (let attempt = 0; attempt < MAX_ACCOUNT_LOCK_ATTEMPTS; attempt++) {
+      try {
+        const result = await this.drizzle.db.transaction(async (tx) => {
+          const locked = await this.lockForBalanceChange(tx, scope, targets);
+          return work(locked);
+        });
+        return right(result);
+      } catch (error) {
+        if (error instanceof TransactionAccountsChangedError) continue;
+        if (error instanceof DomainError) return left(error);
+        throw error;
+      }
     }
+    return left(new TransactionAccountsChangedError());
+  }
+
+  private async lockForBalanceChange(
+    tx: DrizzleTransaction,
+    scope: TransactionScope,
+    targets: ReadonlySet<string>,
+  ): Promise<LockedTransaction> {
+    await tx.execute(sql`set local lock_timeout = '3s'`);
+    await tx.execute(sql`set local statement_timeout = '15s'`);
+    const [snapshot] = await tx
+      .select({
+        accountId: schema.transactions.accountId,
+        destinationAccountId: schema.transactions.destinationAccountId,
+      })
+      .from(schema.transactions)
+      .where(transactionScope(scope))
+      .limit(1);
+    if (snapshot === undefined) throw new TransactionNotFoundError();
+
+    const ids = new Set([snapshot.accountId, ...targets]);
+    if (snapshot.destinationAccountId) ids.add(snapshot.destinationAccountId);
+    const accounts = await this.lockAccounts(tx, [...ids]);
+    const current = await this.lockTransaction(tx, scope);
+    if (current === null) throw new TransactionNotFoundError();
+    if (
+      current.accountId === snapshot.accountId &&
+      current.destinationAccountId === snapshot.destinationAccountId
+    ) {
+      if (accounts.size < ids.size) throw new AccountNotFoundError();
+      return { tx, current, accounts };
+    }
+    throw new TransactionAccountsChangedError();
   }
 
   /**
@@ -828,27 +864,14 @@ export class TransactionRepositoryImplementation implements TransactionRepositor
     return new TransactionStatusChangedConcurrentlyError();
   }
 
-  /**
-   * O UPDATE só confirma quando o status anterior difere do desejado, então o
-   * status anterior é o outro valor do enum.
-   */
-  private statusBefore(status: TransactionStatus): TransactionStatus {
-    switch (status) {
-      case TransactionStatus.COMPLETED:
-        return TransactionStatus.PENDING;
-      case TransactionStatus.PENDING:
-        return TransactionStatus.COMPLETED;
-    }
-  }
-
   private async lockTransaction(
     tx: DrizzleTransaction,
-    transactionId: string,
+    scope: TransactionScope,
   ): Promise<Transaction | null> {
     const [row] = await tx
       .select()
       .from(schema.transactions)
-      .where(eq(schema.transactions.id, transactionId))
+      .where(transactionScope(scope))
       .limit(1)
       .for('update');
 

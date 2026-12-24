@@ -169,6 +169,7 @@ const WRITES: Record<string, Kind[]> = {
     ['goal'],
   'goal/features/delete-goal-contribution/delete-goal-contribution.service.ts':
     ['goal'],
+  'shopping/services/create-shopping-checkout.service.ts': ['ledger', 'month'],
   'workspace/features/update-workspace/update-workspace.service.ts': ['ledger'],
 };
 
@@ -240,6 +241,7 @@ const WRITE_CLASSES: Record<string, WriteClass> = {
     'none',
   'goal/features/delete-goal-contribution/delete-goal-contribution.service.ts':
     'none',
+  'shopping/services/create-shopping-checkout.service.ts': 'date',
   'workspace/features/update-workspace/update-workspace.service.ts': 'none',
 };
 
